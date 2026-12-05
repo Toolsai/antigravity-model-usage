@@ -1,0 +1,8 @@
+# 系統與開發暫存檔（不應污染 Git 倉庫）
+node_modules/
+.DS_Store
+**/.DS_Store
+*.log
+
+# 發行 ZIP 統一放上 GitHub Releases 供一鍵下載，避免二進位壓縮檔膨脹 Git 歷史
+release/

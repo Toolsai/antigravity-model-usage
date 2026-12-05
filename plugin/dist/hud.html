@@ -1,0 +1,756 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>VEKTOR // AI USAGE HUD</title>
+  <style>
+    * { box-sizing: border-box; user-select: none; -webkit-user-select: none; }
+    /* 絕不設 height: 100%，確保展開與收合皆依固有內容精準撐開視窗 */
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: auto;
+      background: transparent;
+      overflow: hidden;
+      font-family: 'JetBrains Mono', ui-monospace, 'SF Mono', Menlo, monospace;
+      color: #e7e4ee;
+    }
+    body {
+      display: flex;
+      justify-content: flex-start;
+      align-items: flex-start;
+    }
+    body.dock-right { justify-content: flex-end; }
+
+    .hud-wrap {
+      display: inline-flex;
+      flex-direction: column;
+      align-items: flex-start;
+      gap: 7px;
+      padding: 12px;
+      width: max-content;
+      height: max-content;
+      flex-shrink: 0;
+    }
+    body.dock-right .hud-wrap { align-items: flex-end; }
+
+    /* VEKTOR 迷你膠囊 */
+    .pill {
+      position: relative;
+      display: inline-flex;
+      align-items: center;
+      gap: 9px;
+      width: max-content;
+      height: 34px;
+      flex-shrink: 0;
+      padding: 0 13px 0 10px;
+      border-radius: 999px;
+      background: rgba(15, 14, 20, 0.92);
+      backdrop-filter: blur(20px);
+      -webkit-backdrop-filter: blur(20px);
+      border: 1px solid rgba(231, 228, 238, 0.24);
+      box-shadow:
+        -3px 0 10px rgba(244, 114, 182, 0.26),
+        3px 0 10px rgba(94, 242, 182, 0.22),
+        0 4px 12px rgba(0, 0, 0, 0.45);
+      cursor: pointer;
+      transition: border-color 0.2s, box-shadow 0.35s;
+      animation: rgbGlow 9s ease-in-out infinite;
+    }
+    @keyframes rgbGlow {
+      0%, 100% {
+        box-shadow: -3px 0 10px rgba(244, 114, 182, 0.26), 3px 0 10px rgba(94, 242, 182, 0.22), 0 4px 12px rgba(0, 0, 0, 0.45);
+      }
+      50% {
+        box-shadow: -3px 0 10px rgba(96, 165, 250, 0.28), 3px 0 10px rgba(192, 132, 252, 0.25), 0 4px 12px rgba(0, 0, 0, 0.45);
+      }
+    }
+    body.expanded .pill, .pill:hover { border-color: rgba(231, 228, 238, 0.58); }
+    .drag-grip {
+      font-size: 10px;
+      color: rgba(231, 228, 238, 0.4);
+      cursor: grab;
+      letter-spacing: -1px;
+      padding-right: 1px;
+    }
+    .pill-items { display: inline-flex; align-items: center; gap: 10px; flex-shrink: 0; }
+    .p-item {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      font-size: 11px;
+      white-space: nowrap;
+      letter-spacing: 0.03em;
+    }
+    .pill-sep {
+      width: 1px;
+      height: 13px;
+      background: rgba(231, 228, 238, 0.2);
+      flex-shrink: 0;
+    }
+    .p-badge-run {
+      display: inline-flex;
+      align-items: center;
+      gap: 3px;
+      font-size: 10px;
+      font-weight: 600;
+      color: #5ef2b6;
+      animation: pulseRun 1.5s ease-in-out infinite;
+    }
+    .p-badge-unread {
+      display: inline-flex;
+      align-items: center;
+      gap: 3px;
+      font-size: 10px;
+      font-weight: 600;
+      color: #f472b6;
+    }
+    @keyframes pulseRun {
+      0%, 100% { opacity: 1; }
+      50% { opacity: 0.42; }
+    }
+    .dot { width: 6px; height: 6px; border-radius: 50%; flex-shrink: 0; }
+    .dot.pulse { animation: pulseRun 1.3s ease-in-out infinite; }
+    .p-short { color: rgba(231, 228, 238, 0.58); font-size: 10px; }
+    .p-val { font-weight: 600; font-variant-numeric: tabular-nums; }
+    /* 膠囊與詳情卡頂部的即時強制刷新按鈕 */
+    .pill-ref-btn {
+      width: 20px;
+      height: 20px;
+      border-radius: 999px;
+      border: 1px solid rgba(231, 228, 238, 0.16);
+      background: rgba(231, 228, 238, 0.06);
+      color: rgba(231, 228, 238, 0.72);
+      font-family: inherit;
+      font-size: 11px;
+      line-height: 1;
+      padding: 0;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+      transition: border-color 0.15s, color 0.15s;
+    }
+    .pill-ref-btn:hover { border-color: #5ef2b6; color: #5ef2b6; }
+    .pop-head-right { display: inline-flex; align-items: center; gap: 6px; }
+    .pop-ref-btn {
+      background: rgba(231, 228, 238, 0.07);
+      border: 1px solid rgba(231, 228, 238, 0.18);
+      border-radius: 4px;
+      padding: 2px 6px;
+      color: rgba(231, 228, 238, 0.85);
+      font-family: inherit;
+      font-size: 9px;
+      cursor: pointer;
+    }
+    .pop-ref-btn:hover { border-color: #5ef2b6; color: #5ef2b6; }
+    .spinning { animation: spinRef 0.6s linear infinite; }
+    @keyframes spinRef { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
+
+    /* 懸浮詳情卡（376px 確保最長名稱＋OFFICIAL 標籤與 5h/週 雙百分比永不裁切） */
+    .popover {
+      display: none;
+      flex-direction: column;
+      gap: 8px;
+      width: 376px;
+      flex-shrink: 0;
+      padding: 12px;
+      border-radius: 12px;
+      background: rgba(15, 14, 20, 0.96);
+      backdrop-filter: blur(24px);
+      -webkit-backdrop-filter: blur(24px);
+      border: 1px solid rgba(231, 228, 238, 0.24);
+      box-shadow:
+        -3px 0 12px rgba(244, 114, 182, 0.16),
+        3px 0 12px rgba(94, 242, 182, 0.16),
+        0 8px 18px rgba(0, 0, 0, 0.52);
+      cursor: pointer;
+    }
+    body.expanded .popover { display: flex; }
+    .pop-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      font-size: 9px;
+      letter-spacing: 0.12em;
+      color: rgba(231, 228, 238, 0.56);
+      padding-bottom: 5px;
+      border-bottom: 1px solid rgba(231, 228, 238, 0.12);
+    }
+    .pop-title { color: #e7e4ee; font-weight: 600; }
+    .pop-list { display: flex; flex-direction: column; gap: 6px; }
+    .pop-row {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      padding: 7px 9px;
+      border-radius: 7px;
+      background: rgba(231, 228, 238, 0.04);
+      border: 1px solid rgba(231, 228, 238, 0.09);
+    }
+    .pop-row-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      font-size: 11px;
+      white-space: nowrap;
+    }
+    .pop-name {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      font-weight: 500;
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .pop-tag {
+      font-size: 8px;
+      padding: 1px 4px;
+      border-radius: 3px;
+      border: 1px solid rgba(94, 242, 182, 0.5);
+      color: #5ef2b6;
+      flex-shrink: 0;
+    }
+    .pop-tag.warn { border-color: rgba(247, 201, 72, 0.5); color: #f7c948; }
+    .pop-nums { font-weight: 600; font-variant-numeric: tabular-nums; flex-shrink: 0; }
+    .pop-bar { height: 4px; border-radius: 2px; background: rgba(231, 228, 238, 0.1); overflow: hidden; }
+    .pop-bar-fill { height: 100%; }
+    .pop-sub { display: flex; justify-content: space-between; gap: 10px; font-size: 9px; color: rgba(231, 228, 238, 0.56); }
+
+    /* 可摺疊 Agent 任務狀態區塊 */
+    .task-box {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      padding-top: 6px;
+      border-top: 1px solid rgba(231, 228, 238, 0.12);
+      cursor: default;
+    }
+    .task-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      font-size: 9.5px;
+      letter-spacing: 0.08em;
+      color: rgba(231, 228, 238, 0.72);
+    }
+    .task-toggle-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      background: none;
+      border: none;
+      padding: 2px 0;
+      color: inherit;
+      font-family: inherit;
+      font-size: 9.5px;
+      letter-spacing: 0.08em;
+      cursor: pointer;
+    }
+    .task-toggle-btn:hover { color: #ffffff; }
+    .task-counts { display: inline-flex; align-items: center; gap: 5px; }
+    .tc-pill {
+      font-size: 8.5px;
+      padding: 1px 5px;
+      border-radius: 999px;
+      font-weight: 600;
+      letter-spacing: 0.02em;
+    }
+    .tc-run { background: rgba(94, 242, 182, 0.16); color: #5ef2b6; border: 1px solid rgba(94, 242, 182, 0.4); }
+    .tc-unread { background: rgba(244, 114, 182, 0.18); color: #f472b6; border: 1px solid rgba(244, 114, 182, 0.45); }
+    .task-head-acts { display: inline-flex; align-items: center; gap: 5px; }
+    .task-act {
+      background: rgba(231, 228, 238, 0.07);
+      border: 1px solid rgba(231, 228, 238, 0.16);
+      border-radius: 4px;
+      padding: 2px 6px;
+      color: rgba(231, 228, 238, 0.8);
+      font-family: inherit;
+      font-size: 9px;
+      cursor: pointer;
+    }
+    .task-act:hover { border-color: rgba(231, 228, 238, 0.5); color: #fff; }
+    .task-list { display: flex; flex-direction: column; gap: 4px; }
+    .task-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 7px;
+      padding: 5px 7px;
+      border-radius: 6px;
+      background: rgba(231, 228, 238, 0.035);
+      border: 1px solid rgba(231, 228, 238, 0.07);
+      font-size: 10px;
+    }
+    .task-row.is-running {
+      border-color: rgba(94, 242, 182, 0.35);
+      background: rgba(94, 242, 182, 0.06);
+    }
+    .task-row.is-unread {
+      border-color: rgba(244, 114, 182, 0.35);
+      background: rgba(244, 114, 182, 0.06);
+    }
+    .task-left {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      min-width: 0;
+      flex: 1;
+    }
+    .task-agent {
+      font-size: 8.5px;
+      padding: 1px 4px;
+      border-radius: 3px;
+      border: 1px solid rgba(231, 228, 238, 0.18);
+      color: rgba(231, 228, 238, 0.72);
+      flex-shrink: 0;
+    }
+    .task-title {
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      color: #e7e4ee;
+      font-size: 10px;
+    }
+    .task-right {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      flex-shrink: 0;
+    }
+    .task-state { font-size: 9px; font-weight: 600; white-space: nowrap; }
+    .task-state.st-run { color: #5ef2b6; }
+    .task-state.st-unread { color: #f472b6; }
+    .task-state.st-done { color: rgba(231, 228, 238, 0.45); font-weight: 400; }
+    .task-chk-btn {
+      width: 17px;
+      height: 17px;
+      border-radius: 4px;
+      border: 1px solid rgba(244, 114, 182, 0.45);
+      background: rgba(244, 114, 182, 0.14);
+      color: #f472b6;
+      font-size: 10px;
+      line-height: 1;
+      padding: 0;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .task-chk-btn:hover { background: #f472b6; color: #0f0e14; }
+    .task-empty {
+      font-size: 9.5px;
+      color: rgba(231, 228, 238, 0.45);
+      text-align: center;
+      padding: 4px 0;
+    }
+
+    .pop-foot {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      font-size: 9.5px;
+      color: rgba(231, 228, 238, 0.56);
+      padding-top: 6px;
+      border-top: 1px dashed rgba(231, 228, 238, 0.14);
+      white-space: nowrap;
+    }
+    .pop-cta { color: #e7e4ee; letter-spacing: 0.06em; }
+  </style>
+</head>
+<body>
+  <div class="hud-wrap" id="hud-wrap">
+    <div class="pill" id="pill">
+      <span class="drag-grip" id="drag-grip" title="按住拖曳位置">⋮⋮</span>
+      <div class="pill-items" id="pill-items">
+        <span class="p-item"><span class="dot" style="background:#5ef2b6"></span><span class="p-val">VZX…</span></span>
+      </div>
+      <button type="button" class="pill-ref-btn" id="pill-ref-btn" data-no-open="1" title="立即重新掃描即時數據">↻</button>
+    </div>
+    <div class="popover" id="popover">
+      <div class="pop-head">
+        <span class="pop-title">VEKTOR // TELEMETRY</span>
+        <span class="pop-head-right">
+          <span id="pop-updated">--</span>
+          <button type="button" class="pop-ref-btn" id="pop-ref-btn" data-no-open="1" title="立即強制刷新數據">↻ 刷新</button>
+        </span>
+      </div>
+      <div class="pop-list" id="pop-list"></div>
+      <div id="task-container"></div>
+      <div class="pop-foot">
+        <span id="pop-total">24H --</span>
+        <span class="pop-cta">OPEN HUB ↗</span>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const params = new URLSearchParams(window.location.search);
+    const token = params.get('token') || '';
+    const bridge = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.hud;
+
+    let latestData = null;
+    let isExpanded = false;
+    let isDragging = false;
+    let dragStartScreen = null;
+    let suppressOpenOnUp = false;
+
+    function statusColor(s) {
+      if (s === 'danger') return '#ff5c7c';
+      if (s === 'warning') return '#f7c948';
+      return '#5ef2b6';
+    }
+    function fmtNum(n) {
+      const v = Number(n) || 0;
+      if (v >= 1_000_000) return (v / 1_000_000).toFixed(2) + 'M';
+      if (v >= 1_000) return (v / 1_000).toFixed(1) + 'K';
+      return String(v);
+    }
+    function fmtDur(ms) {
+      if (!ms) return 'FULL';
+      const mins = Math.max(1, Math.ceil(ms / 60000));
+      const d = Math.floor(mins / 1440);
+      const h = Math.floor((mins % 1440) / 60);
+      const m = mins % 60;
+      if (d > 0) return d + 'D' + (h ? ' ' + h + 'H' : '');
+      if (h > 0) return h + 'H' + (m ? ' ' + m + 'M' : '');
+      return m + 'M';
+    }
+    function fmtAgo(iso) {
+      if (!iso) return '';
+      const diffSec = Math.max(1, Math.floor((Date.now() - Date.parse(iso)) / 1000));
+      if (diffSec < 60) return '剛剛';
+      const mins = Math.floor(diffSec / 60);
+      if (mins < 60) return mins + '分前';
+      const hrs = Math.floor(mins / 60);
+      return hrs + '時前';
+    }
+    function esc(s) {
+      return String(s ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+    }
+
+    function notifySize() {
+      if (!bridge) return;
+      const pill = document.getElementById('pill');
+      const pop = document.getElementById('popover');
+      const pad = 24;
+      const pillW = Math.ceil(pill.scrollWidth);
+      const pillH = 34;
+
+      let w, h;
+      if (isExpanded) {
+        const popW = Math.ceil(Math.max(pop.scrollWidth, pop.offsetWidth, 376));
+        const popH = Math.ceil(Math.max(pop.scrollHeight, pop.offsetHeight));
+        w = Math.max(pillW, popW) + pad;
+        h = pillH + 7 + popH + pad;
+      } else {
+        w = pillW + pad;
+        h = pillH + pad;
+      }
+
+      bridge.postMessage({
+        type: 'resize',
+        width: Math.max(96, w),
+        height: Math.max(58, h),
+        expanded: isExpanded,
+      });
+    }
+
+    window.__setExpanded = function (next) {
+      const want = Boolean(next);
+      if (want === isExpanded) return;
+      isExpanded = want;
+      document.body.classList.toggle('expanded', isExpanded);
+      requestAnimationFrame(() => {
+        notifySize();
+        setTimeout(notifySize, 32);
+      });
+    };
+
+    window.__setDockSide = function (side) {
+      document.body.classList.toggle('dock-right', side === 'right');
+    };
+
+    function renderTasksSection(tasks) {
+      const container = document.getElementById('task-container');
+      if (!tasks || tasks.showInHud === false) {
+        container.innerHTML = '';
+        return;
+      }
+
+      const collapsed = Boolean(tasks.collapsed);
+      const runN = tasks.runningCount || 0;
+      const unreadN = tasks.unreadCount || 0;
+      const items = (tasks.items || []).slice(0, 6);
+
+      const listHtml = collapsed
+        ? ''
+        : items.length > 0
+          ? `<div class="task-list">
+              ${items
+                .map((t) => {
+                  const rowCls = t.isRunning ? 'is-running' : t.isUnread ? 'is-unread' : '';
+                  const dotCol = t.isRunning ? '#5ef2b6' : t.isUnread ? '#f472b6' : 'rgba(231,228,238,0.35)';
+                  const stateHtml = t.isRunning
+                    ? '<span class="task-state st-run">執行中</span>'
+                    : t.isUnread
+                      ? `<span class="task-state st-unread">未讀</span><button type="button" class="task-chk-btn" data-no-open="1" data-act="read-one" data-task-id="${esc(t.id)}" title="標記已讀">✓</button>`
+                      : `<span class="task-state st-done">${esc(fmtAgo(t.completedAt || t.updatedAt))}</span>`;
+                  return `
+                    <div class="task-row ${rowCls}" data-no-open="1" title="${esc(t.agentName)}：${esc(t.title)}">
+                      <div class="task-left">
+                        <span class="dot ${t.isRunning ? 'pulse' : ''}" style="background:${dotCol}"></span>
+                        <span class="task-agent">${esc(t.agentShort)}</span>
+                        <span class="task-title">${esc(t.title)}</span>
+                      </div>
+                      <div class="task-right">${stateHtml}</div>
+                    </div>
+                  `;
+                })
+                .join('')}
+            </div>`
+          : `<div class="task-empty">近 24 小時內無任務動態</div>`;
+
+      container.innerHTML = `
+        <div class="task-box" data-no-open="1">
+          <div class="task-head">
+            <button type="button" class="task-toggle-btn" data-no-open="1" data-act="toggle-collapse">
+              <span>${collapsed ? '▸' : '▾'}</span>
+              <span>任務動態</span>
+              <span class="task-counts">
+                ${runN > 0 ? `<span class="tc-pill tc-run">▶ ${runN}</span>` : ''}
+                ${unreadN > 0 ? `<span class="tc-pill tc-unread">未讀 ${unreadN}</span>` : ''}
+              </span>
+            </button>
+            <div class="task-head-acts">
+              ${unreadN > 0 ? `<button type="button" class="task-act" data-no-open="1" data-act="read-all">全部已讀</button>` : ''}
+              <button type="button" class="task-act" data-no-open="1" data-act="toggle-collapse">${collapsed ? '展開' : '摺疊'}</button>
+            </div>
+          </div>
+          ${listHtml}
+        </div>
+      `;
+
+      container.querySelectorAll('[data-act="toggle-collapse"]').forEach((btn) => {
+        btn.addEventListener('click', async (e) => {
+          e.stopPropagation();
+          const nextCollapsed = !collapsed;
+          if (latestData?.tasks) {
+            latestData.tasks.collapsed = nextCollapsed;
+            renderStats(latestData);
+          }
+          try {
+            const res = await fetch(`/api/settings?token=${encodeURIComponent(token)}`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ hud: { tasksCollapsed: nextCollapsed } }),
+            });
+            if (res.ok) renderStats(await res.json());
+          } catch {}
+        });
+      });
+
+      const readAllBtn = container.querySelector('[data-act="read-all"]');
+      if (readAllBtn) {
+        readAllBtn.addEventListener('click', async (e) => {
+          e.stopPropagation();
+          try {
+            const res = await fetch(`/api/tasks/read?token=${encodeURIComponent(token)}`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ all: true }),
+            });
+            if (res.ok) {
+              renderStats(await res.json());
+              if (bridge) bridge.postMessage({ type: 'syncMenuBar' });
+            }
+          } catch {}
+        });
+      }
+
+      container.querySelectorAll('[data-act="read-one"]').forEach((btn) => {
+        btn.addEventListener('click', async (e) => {
+          e.stopPropagation();
+          const taskId = btn.getAttribute('data-task-id');
+          if (!taskId) return;
+          try {
+            const res = await fetch(`/api/tasks/read?token=${encodeURIComponent(token)}`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ taskId }),
+            });
+            if (res.ok) {
+              renderStats(await res.json());
+              if (bridge) bridge.postMessage({ type: 'syncMenuBar' });
+            }
+          } catch {}
+        });
+      });
+    }
+
+    function renderStats(data) {
+      latestData = data;
+      const pills = data.pills || [];
+      const tasks = data.tasks || null;
+      const itemsEl = document.getElementById('pill-items');
+      const listEl = document.getElementById('pop-list');
+      const updatedEl = document.getElementById('pop-updated');
+      const totalEl = document.getElementById('pop-total');
+
+      if (pills.length === 0) {
+        itemsEl.innerHTML = '<span class="p-item"><span class="dot" style="background:#94a3b8"></span><span class="p-val">VZX HUD</span></span>';
+        listEl.innerHTML = '<div style="font-size:10px;color:rgba(231,228,238,0.56)">點擊開啟儀表板並啟用監控 Agent</div>';
+      } else {
+        const taskBadges = [];
+        if (tasks && tasks.showInHud !== false) {
+          if (tasks.runningCount > 0) {
+            taskBadges.push(`<span class="p-badge-run" title="${tasks.runningCount} 個任務執行中">▶${tasks.runningCount}</span>`);
+          }
+          if (tasks.unreadCount > 0) {
+            taskBadges.push(`<span class="p-badge-unread" title="${tasks.unreadCount} 個未讀完成任務">●${tasks.unreadCount}</span>`);
+          }
+        }
+
+        itemsEl.innerHTML =
+          pills
+            .map(
+              (p) => `
+                <span class="p-item">
+                  <span class="dot" style="background:${statusColor(p.status)}"></span>
+                  <span class="p-short">${esc(p.short)}</span>
+                  <span class="p-val" style="color:${statusColor(p.status)}">${p.noV2Logs ? '--' : p.pct + '%'}</span>
+                </span>
+              `
+            )
+            .join('') +
+          (taskBadges.length > 0 ? `<span class="pill-sep"></span>${taskBadges.join('')}` : '');
+
+        listEl.innerHTML = pills
+          .map((p) => {
+            const color = statusColor(p.status);
+            const sec =
+              p.secondaryPct !== null && p.secondaryPct !== undefined && !p.noV2Logs
+                ? ` / ${esc(p.secondaryLabel)} ${p.secondaryPct}%`
+                : '';
+            const resetTxt = p.noV2Logs
+              ? '未偵測到 Antigravity 2.0 日誌'
+              : p.refreshInMs
+                ? `RESET ${fmtDur(p.refreshInMs)}`
+                : 'FULL';
+            const tagHtml = p.noV2Logs
+              ? '<span class="pop-tag warn">NO V2 LOGS</span>'
+              : p.isOfficial
+                ? '<span class="pop-tag">OFFICIAL</span>'
+                : '';
+            return `
+              <div class="pop-row">
+                <div class="pop-row-top">
+                  <span class="pop-name">
+                    <span class="dot" style="background:${color}"></span>
+                    ${esc(p.name)}
+                    ${tagHtml}
+                  </span>
+                  <span class="pop-nums" style="color:${color}">${p.noV2Logs ? '--' : `${esc(p.primaryLabel)} ${p.pct}%`}<span style="color:rgba(231,228,238,0.65);font-size:10px">${sec}</span></span>
+                </div>
+                <div class="pop-bar"><div class="pop-bar-fill" style="width:${p.noV2Logs ? 0 : Math.max(p.pct, 2)}%;background:${color}"></div></div>
+                <div class="pop-sub">
+                  <span>${esc(resetTxt)}</span>
+                  <span>5H CALLS ${p.calls5h || 0}</span>
+                </div>
+              </div>
+            `;
+          })
+          .join('');
+      }
+
+      renderTasksSection(tasks);
+
+      try {
+        updatedEl.textContent = new Date(data.generatedAt).toLocaleTimeString('zh-Hant', { hour: '2-digit', minute: '2-digit' });
+      } catch {}
+      totalEl.textContent = `24H ${fmtNum(data.totalTokens)} · CACHE ${data.cacheHitRate}%`;
+      requestAnimationFrame(() => {
+        notifySize();
+        setTimeout(notifySize, 32);
+      });
+    }
+
+    async function refresh(force = false) {
+      const pillBtn = document.getElementById('pill-ref-btn');
+      const popBtn = document.getElementById('pop-ref-btn');
+      if (force) {
+        if (pillBtn) pillBtn.classList.add('spinning');
+        if (popBtn) popBtn.textContent = '刷新中…';
+      }
+      try {
+        const res = await fetch(`/api/stats?token=${encodeURIComponent(token)}&range=24h${force ? '&force=1' : ''}`);
+        if (res.ok) {
+          renderStats(await res.json());
+          if (force && bridge) bridge.postMessage({ type: 'syncMenuBar' });
+        }
+      } catch {}
+      finally {
+        if (pillBtn) pillBtn.classList.remove('spinning');
+        if (popBtn) popBtn.textContent = '↻ 刷新';
+      }
+    }
+
+    document.getElementById('pill-ref-btn')?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      refresh(true);
+    });
+    document.getElementById('pop-ref-btn')?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      refresh(true);
+    });
+
+    let moved = false;
+    const wrap = document.getElementById('hud-wrap');
+    wrap.addEventListener('mousedown', (e) => {
+      // 點擊任務摺疊／已讀按鈕時，不啟動拖曳也不誤開大儀表板
+      if (e.target && e.target.closest('[data-no-open]')) {
+        suppressOpenOnUp = true;
+        return;
+      }
+      suppressOpenOnUp = false;
+      moved = false;
+      isDragging = true;
+      dragStartScreen = { x: e.screenX, y: e.screenY };
+      if (bridge) bridge.postMessage({ type: 'dragStart' });
+    });
+    window.addEventListener('mousemove', (e) => {
+      if (!isDragging || !dragStartScreen) return;
+      const dx = e.screenX - dragStartScreen.x;
+      const dy = e.screenY - dragStartScreen.y;
+      if (Math.abs(dx) > 3 || Math.abs(dy) > 3) {
+        moved = true;
+        if (bridge) bridge.postMessage({ type: 'dragMove', dx, dy });
+      }
+    });
+    window.addEventListener('mouseup', () => {
+      if (suppressOpenOnUp) {
+        suppressOpenOnUp = false;
+        return;
+      }
+      if (isDragging && bridge) bridge.postMessage({ type: 'dragEnd' });
+      if (isDragging && !moved && bridge) {
+        bridge.postMessage({ type: 'openDashboard' });
+      }
+      isDragging = false;
+      dragStartScreen = null;
+    });
+
+    window.__hudRefresh = refresh;
+    refresh();
+    setInterval(refresh, 8000);
+  </script>
+</body>
+</html>
