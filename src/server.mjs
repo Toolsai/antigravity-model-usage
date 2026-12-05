@@ -200,7 +200,7 @@ async function startMcpServer() {
   const server = new Server(
     {
       name: 'model-usage',
-      version: '2.6.0',
+      version: '2.7.0',
     },
     {
       capabilities: {
@@ -324,6 +324,7 @@ async function startMcpServer() {
           type: 'object',
           properties: {
             countMode: { type: 'string', enum: ['weighted', 'non_cache', 'total'] },
+            currency: { type: 'string', enum: ['HKD', 'USD', 'TWD', 'CNY', 'JPY'] },
             enabledAgents: { type: 'object' },
             hud: { type: 'object' },
             gemini5hM: { type: 'number' },
@@ -395,11 +396,15 @@ async function startMcpServer() {
       .map((p) => `${p.name} ${p.primaryLabel}剩 ${p.pct}%`)
       .join('；');
 
+    const costTxt = stats.costSummary
+      ? `，等價 API 成本 ${stats.costSummary.formattedTotal}（${stats.costSummary.formattedUsd} USD，快取省下 ${stats.costSummary.formattedCacheSaved}）`
+      : '';
+
     return {
       content: [
         {
           type: 'text',
-          text: `Model Usage（${stats.range}）：總消耗 ${fmtNum(stats.totalTokens)} Tokens（${stats.totalCalls} 次呼叫，快取命中率 ${stats.cacheHitRate}%）。狀態摘要：${pillSummary || '尚無啟用中的額度池'}。`,
+          text: `Model Usage（${stats.range}）：總消耗 ${fmtNum(stats.totalTokens)} Tokens（${stats.totalCalls} 次呼叫，快取命中率 ${stats.cacheHitRate}%${costTxt}）。狀態摘要：${pillSummary || '尚無啟用中的額度池'}。`,
         },
       ],
       structuredContent: stats,

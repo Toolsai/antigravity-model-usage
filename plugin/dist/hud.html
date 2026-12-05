@@ -676,7 +676,14 @@
       try {
         updatedEl.textContent = new Date(data.generatedAt).toLocaleTimeString('zh-Hant', { hour: '2-digit', minute: '2-digit' });
       } catch {}
-      totalEl.textContent = `24H ${fmtNum(data.totalTokens)} · CACHE ${data.cacheHitRate}%`;
+      const cs = data.costSummary;
+      const costPart =
+        cs && cs.totalUsd > 0
+          ? cs.currency !== 'USD'
+            ? ` · ≈ ${cs.formattedTotal} (${cs.formattedUsd})`
+            : ` · ≈ ${cs.formattedUsd}`
+          : ` · CACHE ${data.cacheHitRate}%`;
+      totalEl.textContent = `24H ${fmtNum(data.totalTokens)}${costPart}`;
       requestAnimationFrame(() => {
         notifySize();
         setTimeout(notifySize, 32);

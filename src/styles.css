@@ -162,7 +162,7 @@ html, body {
 }
 .poster-card {
   position: relative;
-  height: 222px;
+  height: 238px;
   border-radius: 10px;
   padding: 12px;
   display: flex;
@@ -269,6 +269,12 @@ html, body {
 }
 .poster-kv span { color: var(--mute); font-size: 9px; }
 .poster-kv strong { font-weight: 500; font-variant-numeric: tabular-nums; }
+.poster-kv-cost {
+  margin-top: 2px;
+  padding-top: 3px;
+  border-top: 1px dashed rgba(94, 242, 182, 0.22);
+}
+.poster-kv-cost strong { color: #5ef2b6; font-weight: 600; }
 
 /* 5×7 深色像素方格揭幕動畫（忠於 VEKTOR LAB 揭幕特效） */
 .block-mask {
@@ -387,9 +393,21 @@ html, body {
   border-color: var(--txt);
   color: var(--txt);
 }
+.v-pill-select {
+  padding: 4px 8px;
+  border-radius: 4px;
+  border: 1px solid rgba(94, 242, 182, 0.4);
+  background: rgba(16, 15, 24, 0.85);
+  color: #5ef2b6;
+  font-family: var(--mono);
+  font-size: 10px;
+  letter-spacing: 0.05em;
+  cursor: pointer;
+}
+.v-pill-select:hover { border-color: #5ef2b6; }
 .v-kpis {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(165px, 1fr));
   gap: 10px;
 }
 .v-kpi, .v-panel {
@@ -399,9 +417,125 @@ html, body {
   padding: 11px 12px;
 }
 .v-kpi { display: flex; flex-direction: column; gap: 3px; }
+.v-kpi-cost {
+  border-color: rgba(94, 242, 182, 0.42);
+  background: linear-gradient(145deg, rgba(94, 242, 182, 0.10), rgba(14, 13, 21, 0.90) 65%);
+}
+.v-kpi-cost strong { color: #5ef2b6; }
 .v-kpi span { font-size: 9px; letter-spacing: 0.1em; color: var(--mute); }
 .v-kpi strong { font-size: 20px; font-weight: 500; font-variant-numeric: tabular-nums; }
 .v-kpi em { font-style: normal; font-size: 10px; color: var(--mute); }
+
+/* 各平台等價 API 成本對比面板 */
+.v-cost-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+.v-cost-panel .v-panel-head { margin-bottom: 0; }
+.v-cost-head-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+}
+.v-inline-link {
+  background: none;
+  border: none;
+  padding: 0;
+  color: #5ef2b6;
+  font-family: var(--mono);
+  font-size: 10px;
+  letter-spacing: 0.06em;
+  cursor: pointer;
+}
+.v-inline-link:hover { text-decoration: underline; }
+.v-stack-bar {
+  display: flex;
+  height: 7px;
+  border-radius: 4px;
+  overflow: hidden;
+  background: rgba(231, 228, 238, 0.08);
+  gap: 2px;
+}
+.v-stack-seg { height: 100%; border-radius: 2px; transition: width 0.35s ease; }
+.v-plat-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+  gap: 8px;
+}
+.v-plat-chip {
+  text-align: left;
+  background: rgba(231, 228, 238, 0.03);
+  border: 1px solid var(--faint);
+  border-radius: 6px;
+  padding: 8px 10px;
+  color: var(--txt);
+  font-family: var(--mono);
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  transition: border-color 0.2s, background 0.2s;
+}
+.v-plat-chip:hover { border-color: rgba(231, 228, 238, 0.38); background: rgba(231, 228, 238, 0.06); }
+.v-plat-chip.active { border-color: #5ef2b6; background: rgba(94, 242, 182, 0.09); }
+.v-plat-top { display: flex; justify-content: space-between; align-items: center; gap: 6px; font-size: 10px; }
+.v-plat-name { display: inline-flex; align-items: center; gap: 5px; color: var(--txt); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.v-plat-pct { color: var(--mute); font-size: 9px; font-variant-numeric: tabular-nums; }
+.v-plat-val { display: flex; align-items: baseline; gap: 6px; font-variant-numeric: tabular-nums; }
+.v-plat-val strong { font-size: 15px; font-weight: 600; color: #5ef2b6; }
+.v-plat-val em { font-style: normal; font-size: 10px; color: var(--mute); }
+.v-plat-sub { font-size: 9px; color: var(--mute); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+/* 模型成本排序與單價標籤 */
+.v-sort-group { display: inline-flex; align-items: center; gap: 6px; }
+.v-mini-tab {
+  background: transparent;
+  border: 1px solid var(--faint);
+  border-radius: 3px;
+  padding: 1px 6px;
+  color: var(--mute);
+  font-family: var(--mono);
+  font-size: 9px;
+  cursor: pointer;
+}
+.v-mini-tab.active, .v-mini-tab:hover { border-color: #5ef2b6; color: #5ef2b6; }
+.v-cost-accent { color: #5ef2b6; font-weight: 600; font-variant-numeric: tabular-nums; }
+.v-cost-usd { font-style: normal; color: var(--mute); font-size: 10px; margin-left: 2px; }
+.v-m-sep { color: var(--mute); margin: 0 3px; }
+.v-tag-rate { border-color: rgba(96, 165, 250, 0.35); color: #93c5fd; }
+.v-saved-tag { color: #5ef2b6; }
+
+/* 單價與匯率抽屜 */
+.v-rate-formula {
+  font-size: 11px;
+  line-height: 1.6;
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: rgba(94, 242, 182, 0.06);
+  border: 1px solid rgba(94, 242, 182, 0.25);
+}
+.v-fx-bar { display: flex; flex-direction: column; gap: 6px; }
+.v-rate-table { display: flex; flex-direction: column; gap: 4px; }
+.v-rate-row {
+  display: grid;
+  grid-template-columns: minmax(180px, 1.8fr) repeat(4, minmax(66px, 0.7fr));
+  gap: 8px;
+  align-items: center;
+  padding: 6px 8px;
+  border-bottom: 1px dashed var(--faint);
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+}
+.v-rate-head {
+  font-size: 9px;
+  letter-spacing: 0.08em;
+  color: var(--mute);
+  border-bottom: 1px solid rgba(231, 228, 238, 0.22);
+}
+.ov-cost-pill { border-color: rgba(94, 242, 182, 0.38) !important; background: rgba(94, 242, 182, 0.08); }
+.ov-cost-pill strong { color: #5ef2b6; }
+.ov-cost-foot { font-size: 10px; color: var(--mute); text-align: center; }
 
 .v-panels-grid {
   display: grid;
@@ -419,9 +553,11 @@ html, body {
   border-bottom: 1px solid var(--faint);
 }
 .v-m-list, .v-conv-list { display: flex; flex-direction: column; gap: 10px; }
-.v-m-head { display: flex; justify-content: space-between; gap: 8px; margin-bottom: 4px; font-size: 11px; }
-.v-m-name { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
-.v-m-val { font-variant-numeric: tabular-nums; }
+.v-m-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; margin-bottom: 5px; font-size: 11px; }
+.v-m-name { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; min-width: 0; }
+.v-m-val { display: flex; flex-direction: column; align-items: flex-end; flex-shrink: 0; white-space: nowrap; font-variant-numeric: tabular-nums; line-height: 1.25; }
+.v-m-cost-line { display: inline-flex; align-items: baseline; gap: 4px; }
+.v-m-tok-line { font-size: 10px; color: var(--mute); }
 .v-m-val em { font-style: normal; color: var(--mute); font-size: 10px; }
 .v-tag {
   font-style: normal;
@@ -454,7 +590,9 @@ html, body {
 .v-conv-left { min-width: 0; flex: 1; }
 .v-conv-title { font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .v-conv-sub { font-size: 10px; color: var(--mute); }
-.v-conv-tok { font-size: 11px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.v-conv-right { display: flex; flex-direction: column; align-items: flex-end; flex-shrink: 0; }
+.v-conv-cost { font-size: 11px; font-weight: 600; color: #5ef2b6; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.v-conv-tok { font-size: 10px; color: var(--mute); font-variant-numeric: tabular-nums; white-space: nowrap; }
 
 /* 抽屜（對齊 / Agent 開關 / 進階） */
 .v-drawer {

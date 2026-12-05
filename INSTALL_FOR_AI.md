@@ -1,4 +1,4 @@
-# Antigravity AI 自動安裝指令書（VEKTOR // AI Agent 用量監控中心 v2.5.0）
+# Antigravity AI 自動安裝指令書（VEKTOR // AI Agent 用量監控中心 v2.7.0）
 
 > **對象**：接收本套件的 Antigravity Agent。
 > 本套件內附正式的自動化安裝技能 **`plugin/skills/model-usage-setup/SKILL.md`** 與 8 點驗收腳本 **`verify.mjs`**。

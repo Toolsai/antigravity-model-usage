@@ -608,16 +608,51 @@ export async function scanClaudeCode(scanCutoffMs) {
 }
 
 /**
- * 4. 掃描 Gemini CLI 本機對話紀錄（啟用逐檔快取）
+ * 4. 掃描獨立開源 Gemini CLI（@google/gemini-cli，指令 gemini）本機對話紀錄（啟用逐檔快取）
+ * 注意：此項目與 Antigravity CLI（指令 agy，紀錄位於 ~/.gemini/antigravity-cli）分屬不同工具。
  */
+function hasGeminiCliBinary() {
+  const candidates = [
+    process.env.GEMINI_CLI_BIN,
+    '/opt/homebrew/bin/gemini',
+    '/usr/local/bin/gemini',
+    path.join(HOME, '.local', 'bin', 'gemini'),
+    path.join(HOME, '.bun', 'bin', 'gemini'),
+    path.join(HOME, '.npm-global', 'bin', 'gemini'),
+  ];
+  for (const c of candidates) {
+    if (!c) continue;
+    try {
+      fs.accessSync(c, fs.constants.X_OK);
+      return true;
+    } catch {}
+  }
+  // 額外檢查 nvm 各版本 Node 目錄下是否安裝了全域 gemini CLI
+  try {
+    const nvmRoot = path.join(HOME, '.nvm', 'versions', 'node');
+    if (fs.existsSync(nvmRoot)) {
+      for (const ver of fs.readdirSync(nvmRoot)) {
+        const cand = path.join(nvmRoot, ver, 'bin', 'gemini');
+        try {
+          fs.accessSync(cand, fs.constants.X_OK);
+          return true;
+        } catch {}
+      }
+    }
+  } catch {}
+  return false;
+}
+
 export async function scanGeminiCli(scanCutoffMs) {
   const tmpDir = path.join(HOME, '.gemini', 'tmp');
-  const installed = fs.existsSync(tmpDir);
+  const binaryInstalled = hasGeminiCliBinary();
+  const hasTmpDir = fs.existsSync(tmpDir);
+  const installed = binaryInstalled || hasTmpDir;
   const events = [];
   const conversations = [];
 
-  if (!installed) {
-    return { installed: false, events, conversations };
+  if (!hasTmpDir) {
+    return { installed, binaryInstalled, events, conversations };
   }
 
   const now = Date.now();
@@ -689,12 +724,23 @@ export async function scanGeminiCli(scanCutoffMs) {
     }
   }
 
-  return { installed, events, conversations };
+  return { installed, binaryInstalled, events, conversations };
 }
 
 /**
- * 5. 掃描 Grok CLI（Grok Build）本機工作階段（~/.grok/sessions 目錄下的 updates.jsonl 與 summary.json）
- * 同時相容 turn_completed / usage / token_usage 欄位格式並啟用逐檔快取。
+ * 5. 掃描 Grok CLI（Grok Build）本機工作階段（~/.grok/sessions 下的 updates.jsonl 與 summary.json）
+ *
+ * 為什麼必須同時解析兩種格式？
+ * 實測 Grok Build v1.0.104 本機 updates.jsonl 採用 JSON-RPC ACP 事件格式：
+ *   - `params.update._meta.modelId` 記錄當下模型（例如 `grok-4.5`）
+ *   - `params._meta.streamStartMs` 標記每一次獨立 LLM API 串流呼叫
+ *   - `params._meta.totalTokens` 記錄該對話當下的累計上下文 Token 數（例如 25027 -> 27196 -> 31230）
+ * 為了避免同一個 stream 內的多筆 chunk 重複加總，我們按 `streamStartMs` 分組：
+ *   - 每次 stream 首次與最末次模型輸出的差值即為該次 Output Tokens
+ *   - 與上一次 stream 結束點的差值即為本次新加入的 Fresh Input Tokens（例如新工具輸出或新提問）
+ *   - 上一次 stream 的既有上下文則記為 Cache Read Tokens（命中對話前綴快取）
+ *   - 經實測，全場所有 stream 的 (input + output) 總和會精準等於該 session 最終上下文 Token 總數！
+ * 同時向下相容舊版或未來版若直接寫入 `usage` / `token_usage` 明細欄位的紀錄。
  */
 async function parseGrokUpdatesFile(file, summaryMeta) {
   const cached = getCachedFile(file.path, file.mtimeMs, file.size);
@@ -705,7 +751,11 @@ async function parseGrokUpdatesFile(file, summaryMeta) {
   let currentModel = summaryMeta?.model || 'grok';
   let lastTs = 0;
   let lastCompletedAt = 0;
-  const convEvents = [];
+  const explicitEvents = [];
+
+  // 用於彙整 Grok Build ACP 格式中每一個獨立 LLM 呼叫（依 streamStartMs 區分）
+  const streamOrder = [];
+  const streamMap = new Map();
 
   const rl = readline.createInterface({
     input: fs.createReadStream(file.path, { encoding: 'utf8' }),
@@ -714,10 +764,17 @@ async function parseGrokUpdatesFile(file, summaryMeta) {
 
   for await (const line of rl) {
     if (!line) continue;
-    const maybeUsage =
-      line.includes('token') || line.includes('usage') || line.includes('turn_completed');
+    const maybeAcp =
+      line.includes('totalTokens') ||
+      line.includes('modelId') ||
+      line.includes('user_message_chunk');
+    const maybeLegacy =
+      line.includes('"usage"') ||
+      line.includes('token_usage') ||
+      line.includes('turn_completed') ||
+      line.includes('input_tokens');
     const maybeTitle = !title && (line.includes('"user"') || line.includes('user_message'));
-    if (!maybeUsage && !maybeTitle) continue;
+    if (!maybeAcp && !maybeLegacy && !maybeTitle) continue;
 
     let entry;
     try {
@@ -726,7 +783,14 @@ async function parseGrokUpdatesFile(file, summaryMeta) {
       continue;
     }
 
-    const rawTs = entry.timestamp || entry.created_at || entry.ts;
+    const meta = entry.params?._meta || null;
+    const upd = entry.params?.update || null;
+
+    const rawTs =
+      meta?.agentTimestampMs ||
+      entry.timestamp ||
+      entry.created_at ||
+      entry.ts;
     const ts =
       typeof rawTs === 'number'
         ? rawTs < 1e12
@@ -737,20 +801,30 @@ async function parseGrokUpdatesFile(file, summaryMeta) {
           : file.mtimeMs;
     if (Number.isFinite(ts)) lastTs = Math.max(lastTs, ts);
 
-    if (entry.model || entry.model_id || entry.payload?.model) {
-      currentModel = String(entry.model || entry.model_id || entry.payload?.model);
+    const detectedModel =
+      upd?._meta?.modelId ||
+      entry.model ||
+      entry.model_id ||
+      entry.payload?.model;
+    if (detectedModel) {
+      currentModel = String(detectedModel);
     }
 
-    if (!title && (entry.role === 'user' || entry.type === 'user_message')) {
-      const txt =
-        typeof entry.content === 'string'
-          ? entry.content
-          : typeof entry.message === 'string'
-            ? entry.message
-            : '';
-      if (txt) title = truncateTitle(txt);
+    if (!title) {
+      if (upd?.sessionUpdate === 'user_message_chunk' && typeof upd.content?.text === 'string') {
+        title = truncateTitle(upd.content.text);
+      } else if (entry.role === 'user' || entry.type === 'user_message') {
+        const txt =
+          typeof entry.content === 'string'
+            ? entry.content
+            : typeof entry.message === 'string'
+              ? entry.message
+              : '';
+        if (txt) title = truncateTitle(txt);
+      }
     }
 
+    // 路徑 A：顯式明細 usage 欄位（若 Grok 未來或相容格式直接提供）
     const u =
       entry.usage ||
       entry.token_usage ||
@@ -758,26 +832,116 @@ async function parseGrokUpdatesFile(file, summaryMeta) {
       entry.payload?.token_usage ||
       entry.turn_completed?.usage ||
       null;
-    if (!u || typeof u !== 'object') continue;
+    if (u && typeof u === 'object') {
+      const rawIn = Number(u.input_tokens ?? u.prompt_tokens) || 0;
+      const cachedIn =
+        Number(u.cached_input_tokens ?? u.cache_read_tokens ?? u.cached_tokens) || 0;
+      const nonCachedIn = Math.max(0, rawIn >= cachedIn ? rawIn - cachedIn : rawIn);
+      const outTok =
+        (Number(u.output_tokens ?? u.completion_tokens) || 0) +
+        (Number(u.reasoning_tokens) || 0);
+      if (nonCachedIn > 0 || cachedIn > 0 || outTok > 0) {
+        if (Number.isFinite(ts)) lastCompletedAt = Math.max(lastCompletedAt, ts);
+        explicitEvents.push({
+          agent: 'grok',
+          convId: `gk:${convId}`,
+          ts: Number.isFinite(ts) ? ts : file.mtimeMs,
+          model: currentModel,
+          inputTokens: nonCachedIn,
+          cacheReadTokens: cachedIn,
+          outputTokens: outTok,
+        });
+      }
+      continue;
+    }
 
-    const rawIn = Number(u.input_tokens ?? u.prompt_tokens) || 0;
-    const cachedIn = Number(u.cached_input_tokens ?? u.cache_read_tokens ?? u.cached_tokens) || 0;
-    const nonCachedIn = Math.max(0, rawIn >= cachedIn ? rawIn - cachedIn : rawIn);
-    const outTok =
-      (Number(u.output_tokens ?? u.completion_tokens) || 0) +
-      (Number(u.reasoning_tokens) || 0);
-    if (nonCachedIn === 0 && cachedIn === 0 && outTok === 0) continue;
+    // 路徑 B：Grok Build 真實 ACP 事件（params._meta.totalTokens + streamStartMs）
+    const tot = Number(meta?.totalTokens);
+    if (Number.isFinite(tot) && tot > 0) {
+      const updateType = String(meta?.updateType || upd?.sessionUpdate || '');
+      const isModelChunk =
+        updateType === 'AgentThoughtChunk' ||
+        updateType === 'AgentMessageChunk' ||
+        updateType === 'ToolCall' ||
+        upd?.sessionUpdate === 'agent_thought_chunk' ||
+        upd?.sessionUpdate === 'agent_message_chunk' ||
+        upd?.sessionUpdate === 'tool_call';
 
-    if (Number.isFinite(ts)) lastCompletedAt = Math.max(lastCompletedAt, ts);
-    convEvents.push({
-      agent: 'grok',
-      convId: `gk:${convId}`,
-      ts: Number.isFinite(ts) ? ts : file.mtimeMs,
-      model: currentModel,
-      inputTokens: nonCachedIn,
-      cacheReadTokens: cachedIn,
-      outputTokens: outTok,
-    });
+      // 只追蹤模型生成相關事件，略過 tool_call_update 回傳結果以免把工具回傳誤算成模型輸出
+      if (!isModelChunk) continue;
+
+      const streamKey = String(meta?.streamStartMs || meta?.turnStartMs || Math.floor(ts / 1000));
+      let st = streamMap.get(streamKey);
+      if (!st) {
+        st = {
+          ts: Number.isFinite(ts) ? ts : file.mtimeMs,
+          model: currentModel,
+          firstTokens: tot,
+          lastModelTokens: tot,
+          outChars: 0,
+        };
+        streamMap.set(streamKey, st);
+        streamOrder.push(st);
+      } else {
+        st.ts = Math.max(st.ts, Number.isFinite(ts) ? ts : st.ts);
+        st.model = currentModel;
+        st.lastModelTokens = Math.max(st.lastModelTokens, tot);
+      }
+
+      if (typeof upd?.content?.text === 'string') {
+        st.outChars += upd.content.text.length;
+      }
+      if (Number.isFinite(ts)) lastCompletedAt = Math.max(lastCompletedAt, ts);
+    }
+  }
+
+  // 若檔案本身已提供明確的 usage 明細事件則優先使用；否則由 ACP stream 序列精準還原每次呼叫
+  let convEvents = explicitEvents;
+  if (convEvents.length === 0 && streamOrder.length > 0) {
+    convEvents = [];
+    let prevModelEnd = 0;
+
+    for (const st of streamOrder) {
+      let inputTokens = 0;
+      let cacheReadTokens = 0;
+      let outputTokens = 0;
+
+      if (prevModelEnd === 0) {
+        // 對話首次呼叫：尚無可重用快取前綴，整體以新輸入與估算輸出拆分
+        const estOut = Math.min(
+          Math.floor(st.lastModelTokens * 0.25),
+          Math.max(0, Math.ceil(st.outChars / 4))
+        );
+        outputTokens = estOut;
+        inputTokens = Math.max(0, st.lastModelTokens - outputTokens);
+      } else if (st.firstTokens >= prevModelEnd) {
+        // 後續輪次：先前上下文視為快取前綴，新增差額為新輸入，同 stream 內增量為模型輸出
+        cacheReadTokens = prevModelEnd;
+        inputTokens = st.firstTokens - prevModelEnd;
+        outputTokens = Math.max(0, st.lastModelTokens - st.firstTokens);
+        if (outputTokens === 0 && st.outChars > 0) {
+          outputTokens = Math.ceil(st.outChars / 4);
+        }
+      } else {
+        // 邊界條件：若發生上下文壓縮（compaction）導致 totalTokens 變小，重設快取起點
+        cacheReadTokens = 0;
+        inputTokens = st.firstTokens;
+        outputTokens = Math.max(0, st.lastModelTokens - st.firstTokens);
+      }
+
+      prevModelEnd = Math.max(prevModelEnd, st.lastModelTokens);
+      if (inputTokens === 0 && cacheReadTokens === 0 && outputTokens === 0) continue;
+
+      convEvents.push({
+        agent: 'grok',
+        convId: `gk:${convId}`,
+        ts: st.ts,
+        model: st.model,
+        inputTokens,
+        cacheReadTokens,
+        outputTokens,
+      });
+    }
   }
 
   const parsed = {
@@ -812,7 +976,7 @@ export async function scanGrok(scanCutoffMs) {
       if (fs.existsSync(sumPath)) {
         const s = JSON.parse(fs.readFileSync(sumPath, 'utf8'));
         summaryMeta = {
-          title: truncateTitle(s.session_summary || ''),
+          title: truncateTitle(s.generated_title || s.session_summary || ''),
           model: s.current_model_id || 'grok',
         };
       }

@@ -45,6 +45,8 @@ const isHttpMode = Boolean(httpToken);
 let currentRange = '24h';
 let currentAgent = 'all';
 let currentData = null;
+let selectedCurrency = null; // null 表示跟隨後端設定（預設 HKD），切換後立即生效並同步儲存
+let modelSortBy = 'cost'; // 'cost'（按 API 成本高到低） | 'tokens'（按 Token 數高到低）
 let isLoading = false;
 let isBusyAction = false;
 let isMiniMode = false;
@@ -52,7 +54,7 @@ let viewMode = 'strip'; // 'strip'（微笑弧線帶） | 'grid'（方格總覽�
 let activeCardIdx = 0;
 let hoveredPillId = null;
 let detailCardId = null;
-let drawerMode = null; // null | 'calibrate' | 'agents' | 'advanced'
+let drawerMode = null; // null | 'calibrate' | 'agents' | 'advanced' | 'diag' | 'rates'
 let feedbackMsg = '';
 let feedbackIsError = false;
 let toastMsg = '';
@@ -260,6 +262,48 @@ function fmtNum(n) {
   return num.toLocaleString('zh-Hant');
 }
 
+const FALLBACK_CURRENCIES = {
+  HKD: { code: 'HKD', symbol: 'HK$', name: '港幣', rateFromUsd: 7.83, decimals: 2 },
+  USD: { code: 'USD', symbol: '$', name: '美元', rateFromUsd: 1.0, decimals: 2 },
+  TWD: { code: 'TWD', symbol: 'NT$', name: '新台幣', rateFromUsd: 33.05, decimals: 0 },
+  CNY: { code: 'CNY', symbol: '¥', name: '人民幣', rateFromUsd: 6.67, decimals: 2 },
+  JPY: { code: 'JPY', symbol: 'JP¥', name: '日圓', rateFromUsd: 160.6, decimals: 0 },
+};
+
+function getCurrenciesMap(data) {
+  return data?.costSummary?.currencies || FALLBACK_CURRENCIES;
+}
+
+function getActiveCurrencyInfo(data) {
+  const map = getCurrenciesMap(data);
+  const code = selectedCurrency || data?.costSummary?.currency || data?.config?.currency || 'HKD';
+  return map[code] || map.HKD || FALLBACK_CURRENCIES.HKD;
+}
+
+// 將 USD 金額依目前選擇的貨幣換算格式化；極小非零值保留 3 位小數以免誤判為 $0
+function fmtMoney(usd, data, forceCode = null) {
+  const map = getCurrenciesMap(data);
+  const info = forceCode ? map[forceCode] || FALLBACK_CURRENCIES[forceCode] || map.USD : getActiveCurrencyInfo(data);
+  const converted = (Number(usd) || 0) * (info.rateFromUsd || 1);
+  if (converted <= 0) return `${info.symbol}0.00`;
+  if (converted < 0.01) return `${info.symbol}${converted.toFixed(3)}`;
+  const digits = info.decimals === 0 && converted >= 10 ? 0 : info.decimals;
+  return `${info.symbol}${converted.toLocaleString('en-US', {
+    minimumFractionDigits: digits,
+    maximumFractionDigits: digits,
+  })}`;
+}
+
+function fmtUsd(usd, data) {
+  return fmtMoney(usd, data, 'USD');
+}
+
+function fmtRateTag(rate) {
+  if (!rate) return '';
+  const fmtR = (v) => (v < 0.1 ? v.toFixed(3).replace(/0+$/, '') : v < 1 ? v.toFixed(2).replace(/0+$/, '') : String(v));
+  return `$${fmtR(rate.input)}/$${fmtR(rate.cacheRead)}/$${fmtR(rate.output)}`;
+}
+
 function fmtTime(iso) {
   if (!iso) return '--';
   try {
@@ -398,6 +442,7 @@ function buildHeroCards(data) {
   const q = data.quotas;
   const enabled = data.config?.enabledAgents || {};
   const agentsById = Object.fromEntries((data.agents || []).map((a) => [a.id, a]));
+  const platformCostById = Object.fromEntries((data.platformCosts || []).map((p) => [p.id, p]));
   const cards = [];
 
   if (enabled.antigravity && agentsById.antigravity?.installed) {
@@ -410,6 +455,8 @@ function buildHeroCards(data) {
     // 僅在既沒有官方 agy CLI 數據、又找不到 2.0 transcript.jsonl 時顯示 NO V2 LOGS
     const noV2Logs =
       !agOfficial && (diag.brainFolderCount || 0) > 0 && (diag.transcriptCount || 0) === 0;
+    const gCost = platformCostById['ag-gemini'] || { costUsd: 0, cacheSavedUsd: 0 };
+    const cCost = platformCostById['ag-claude'] || { costUsd: 0, cacheSavedUsd: 0 };
 
     cards.push({
       id: 'ag-gemini',
@@ -437,8 +484,11 @@ function buildHeroCards(data) {
           : g5.isCalibrated
             ? 'CALIBRATED'
             : 'WEIGHTED',
+      resetLabel: 'RESET',
       resetPrimary: noV2Logs ? '見 DIAG' : fmtDuration(g5.refreshInMs),
       resetSecondary: noV2Logs ? '--' : fmtDuration(g7.refreshInMs),
+      costUsd: gCost.costUsd || 0,
+      cacheSavedUsd: gCost.cacheSavedUsd || 0,
       calls5h: g5.calls,
       calls7d: g7.calls,
       usedText: noV2Logs
@@ -482,8 +532,11 @@ function buildHeroCards(data) {
           : c5.isCalibrated
             ? 'CALIBRATED'
             : 'WEIGHTED',
+      resetLabel: 'RESET',
       resetPrimary: noV2Logs ? '見 DIAG' : fmtDuration(c5.refreshInMs),
       resetSecondary: noV2Logs ? '--' : fmtDuration(c7.refreshInMs),
+      costUsd: cCost.costUsd || 0,
+      cacheSavedUsd: cCost.cacheSavedUsd || 0,
       calls5h: c5.calls,
       calls7d: c7.calls,
       usedText: noV2Logs
@@ -504,6 +557,7 @@ function buildHeroCards(data) {
 
   if (enabled.codex && agentsById.codex?.installed) {
     const cx = q.codex;
+    const cxCost = platformCostById.codex || { costUsd: 0, cacheSavedUsd: 0 };
     const main = cx.primary || cx.secondary;
     const sub = cx.primary && cx.secondary ? cx.secondary : null;
     const mainPct = main ? Math.round(main.remainingPercent) : 100;
@@ -525,8 +579,11 @@ function buildHeroCards(data) {
       secondaryText: subPct !== null ? `${subPct}%` : cx.creditsBalance !== null ? fmtNum(cx.creditsBalance) : 'ACTIVE',
       status: main?.status || 'ok',
       badge: cx.hasOfficial ? 'OFFICIAL LIVE' : 'LOCAL',
+      resetLabel: 'RESET',
       resetPrimary: main ? fmtDuration(main.refreshInMs) : 'FULL',
       resetSecondary: sub ? fmtDuration(sub.refreshInMs) : '--',
+      costUsd: cxCost.costUsd || 0,
+      cacheSavedUsd: cxCost.cacheSavedUsd || 0,
       calls5h: cx.calls5h,
       calls7d: cx.calls7d,
       usedText: `7D ${fmtNum(cx.tokens7d)} TOKENS`,
@@ -539,6 +596,7 @@ function buildHeroCards(data) {
   if (enabled.claudeCode && agentsById.claudeCode?.installed) {
     const cc5 = q.claudeCode.window5h;
     const cc7 = q.claudeCode.window7d;
+    const ccCost = platformCostById.claudeCode || { costUsd: 0, cacheSavedUsd: 0 };
     // 近 7 天無任何呼叫且未校準時顯示 IDLE，不再用亮綠色 100% 誤導為官方滿格
     const ccIdle = cc7.calls === 0 && !cc5.isCalibrated && !cc5.isOfficial;
     cards.push({
@@ -557,20 +615,25 @@ function buildHeroCards(data) {
       secondaryText: ccIdle ? '0 CALLS' : undefined,
       status: ccIdle ? 'idle' : cc5.status,
       badge: ccIdle ? 'IDLE' : cc5.isCalibrated ? 'CALIBRATED' : 'WEIGHTED',
+      resetLabel: 'RESET',
       resetPrimary: ccIdle ? '--' : fmtDuration(cc5.refreshInMs),
       resetSecondary: ccIdle ? '--' : fmtDuration(cc7.refreshInMs),
+      costUsd: ccCost.costUsd || 0,
+      cacheSavedUsd: ccCost.cacheSavedUsd || 0,
       calls5h: cc5.calls,
       calls7d: cc7.calls,
       usedText: ccIdle ? '近 7 天未使用' : `${fmtNum(cc5.usedUnits)} / ${cc5.limitM}M`,
       rawTokens5h: cc5.totalTokens,
       description:
-        '掃描 ~/.claude/projects 本機對話紀錄統計 Claude Code CLI 消耗（官方未寫入剩餘 %，使用時會即時統計 Token 並支援 CALIBRATE 對齊）。',
+        '掃描 ~/.claude/projects 本機對話紀錄統計 Claude Code CLI 消耗（官方未寫入剩餘 %，使用時會即時統計 Token 與等價 API 成本）。',
     });
   }
 
   if (enabled.geminiCli && agentsById.geminiCli?.installed) {
     const gc = agentsById.geminiCli;
+    const gcCost = platformCostById.geminiCli || { costUsd: 0, cacheSavedUsd: 0 };
     const gcIdle = gc.calls === 0;
+    const gcMissingBin = gc.binaryInstalled === false;
     // Gemini CLI 官方無剩餘百分比介面，圓環直接顯示真實 Token 數或 IDLE，不再誤導顯示 100%
     cards.push({
       id: 'gemini-cli',
@@ -578,29 +641,34 @@ function buildHeroCards(data) {
       code: 'GEMINI · CLI',
       shortCode: 'G·CLI',
       agentId: 'geminiCli',
-      agentLabel: 'GEMINI CLI // TERMINAL',
+      agentLabel: gcMissingBin ? 'GEMINI CLI // LEGACY LOG' : 'GEMINI CLI // TERMINAL',
       theme: 'violet',
-      primaryLabel: gcIdle ? 'NO RECENT LOGS' : 'TOKENS USED',
+      primaryLabel: gcIdle ? (gcMissingBin ? 'NO gemini CLI' : 'NO RECENT LOGS') : 'TOKENS USED',
       primaryPct: gcIdle ? 0 : 100,
       ringText: gcIdle ? 'IDLE' : fmtNum(gc.totalTokens),
       secondaryLabel: 'RANGE TOKENS',
       secondaryPct: null,
       secondaryText: fmtNum(gc.totalTokens),
       status: gcIdle ? 'idle' : 'ok',
-      badge: gcIdle ? 'IDLE LOG' : 'TOKEN LOG',
+      badge: gcIdle ? (gcMissingBin ? 'LEGACY ONLY' : 'IDLE LOG') : 'TOKEN LOG',
+      resetLabel: 'ACTIVITY',
       resetPrimary: `${gc.calls} CALLS`,
       resetSecondary: '--',
+      costUsd: gcCost.costUsd || 0,
+      cacheSavedUsd: gcCost.cacheSavedUsd || 0,
       calls5h: gc.calls,
       calls7d: gc.calls,
       usedText: `${fmtNum(gc.totalTokens)} TOKENS`,
       rawTokens5h: gc.totalTokens,
-      description:
-        '掃描 ~/.gemini/tmp 本機終端機工作階段統計真實 Token 消耗（Gemini CLI 本身無官方剩餘 % 欄位，僅作實測用量紀錄）。',
+      description: gcMissingBin
+        ? '這是獨立開源 Gemini CLI（指令 gemini，與 Antigravity CLI 的 agy 不同）。本機目前未安裝 gemini 指令，僅偵測到 ~/.gemini/tmp 的舊歷史檔；若平時沒用它，可點右上角 AGENTS 關閉隱藏。'
+        : '掃描獨立開源 Gemini CLI（指令 gemini）的 ~/.gemini/tmp 本機紀錄統計 Token 消耗與等價 API 成本（非 Antigravity CLI agy）。',
     });
   }
 
   if (enabled.grok && agentsById.grok?.installed) {
     const gk = agentsById.grok;
+    const gkCost = platformCostById.grok || { costUsd: 0, cacheSavedUsd: 0 };
     const gq = q.grok || {};
     const gkOfficial = Boolean(gq.hasOfficial && gq.remainingPercent !== null);
     const gkIdle = !gkOfficial && gk.calls === 0;
@@ -622,19 +690,22 @@ function buildHeroCards(data) {
       secondaryText: fmtNum(gkOfficial ? gq.tokens7d : gk.totalTokens),
       status: gkOfficial ? gq.status : gkIdle ? 'idle' : 'ok',
       badge: gkOfficial ? 'OFFICIAL LIVE' : gkIdle ? 'IDLE LOG' : 'CLI LOG',
+      resetLabel: gkOfficial ? 'RESET' : 'ACTIVITY',
       resetPrimary: gkOfficial ? fmtDuration(gq.refreshInMs) : `${gk.calls} CALLS`,
       resetSecondary: '--',
+      costUsd: gkCost.costUsd || 0,
+      cacheSavedUsd: gkCost.cacheSavedUsd || 0,
       calls5h: gq.calls5h || 0,
       calls7d: gq.calls7d || 0,
       usedText: gkOfficial
         ? `7D ${fmtNum(gq.tokens7d)} TOKENS`
         : gkIdle
-          ? '尚無本地 turn 紀錄（可在 grok 內執行 /usage）'
-          : `${fmtNum(gk.totalTokens)} TOKENS`,
+          ? '尚無本地對話紀錄（方案 % 需在 grok 內執行 /usage）'
+          : `${fmtNum(gk.totalTokens)} TOKENS · ${gk.calls} CALLS`,
       rawTokens5h: gk.totalTokens,
       description: gkOfficial
         ? '直接透過 Grok CLI（grok usage --json）即時同步官方方案額度與重置倒數！'
-        : '掃描 ~/.grok/sessions 本機工作階段紀錄並偵測 grok usage --json；當 Grok CLI 開放命令列方案額度回傳時會自動升級為 OFFICIAL LIVE。',
+        : '即時解析 ~/.grok/sessions 本機工作階段紀錄（支援 Grok Build ACP 串流格式）統計每次呼叫的 Token 與等價 API 成本；Grok 官方方案 % 目前僅能在 grok 內輸入 /usage 查看。',
     });
   }
 
@@ -738,8 +809,12 @@ function renderHeroStage(data, cards) {
                 <strong>${esc(secVal)}</strong>
               </div>
               <div class="poster-kv">
-                <span>RESET</span>
+                <span>${esc(card.resetLabel || 'RESET')}</span>
                 <strong>${esc(card.resetPrimary)}</strong>
+              </div>
+              <div class="poster-kv poster-kv-cost">
+                <span>API COST</span>
+                <strong>${esc(fmtMoney(card.costUsd || 0, data))}</strong>
               </div>
             </div>
             ${renderBlockRevealMask(idx * 17)}
@@ -804,9 +879,10 @@ function renderDetailOverlay(data, cards) {
             <div class="overlay-stat-pills">
               <div><span>${esc(card.primaryLabel)}</span><strong>${card.noV2Logs ? '--' : card.ringText ? esc(card.ringText) : `${card.primaryPct}%`}</strong></div>
               <div><span>${esc(card.secondaryLabel)}</span><strong>${esc(card.secondaryText ?? `${card.secondaryPct}%`)}</strong></div>
-              <div><span>NEXT RESET</span><strong>${esc(card.resetPrimary)}</strong></div>
-              <div><span>${card.syncedAt ? 'OFFICIAL SYNC' : 'USAGE'}</span><strong>${esc(card.syncedAt ? fmtTime(card.syncedAt) : card.usedText)}</strong></div>
+              <div><span>${esc(card.resetLabel || 'NEXT RESET')}</span><strong>${esc(card.resetPrimary)}</strong></div>
+              <div class="ov-cost-pill"><span>API EQUIV (${esc(currentRange.toUpperCase())})</span><strong>${esc(fmtMoney(card.costUsd || 0, data))}</strong></div>
             </div>
+            <div class="ov-cost-foot">${esc(fmtUsd(card.costUsd || 0, data))} USD · CACHE 省 ${esc(fmtMoney(card.cacheSavedUsd || 0, data))}</div>
             ${renderBlockRevealMask(99)}
           </div>
         </div>
@@ -824,7 +900,7 @@ function renderDetailOverlay(data, cards) {
                       (m) => `
                         <div class="ov-m-row">
                           <span>${esc(m.name)}</span>
-                          <strong>${fmtNum(m.totalTokens)} <em>(${m.calls}×)</em></strong>
+                          <strong><b class="v-cost-accent">${esc(fmtMoney(m.costUsd || 0, data))}</b> <em>(${fmtNum(m.totalTokens)} · ${m.calls}×)</em></strong>
                         </div>
                       `
                     )
@@ -895,6 +971,80 @@ function renderDrawer(data) {
   const q = data.quotas;
   const enabled = data.config?.enabledAgents || {};
 
+  if (drawerMode === 'rates') {
+    const currMap = getCurrenciesMap(data);
+    const activeCurr = getActiveCurrencyInfo(data);
+    const activeModels = data.models || [];
+    const seenTiers = new Set();
+    const usedRateRows = [];
+    for (const m of activeModels) {
+      if (!m.rate || seenTiers.has(m.id)) continue;
+      seenTiers.add(m.id);
+      usedRateRows.push({
+        name: m.name,
+        agentName: m.agentName,
+        tierLabel: m.rate.tierLabel,
+        input: m.rate.input,
+        cacheRead: m.rate.cacheRead,
+        output: m.rate.output,
+        costUsd: m.costUsd || 0,
+        estimated: m.rate.estimated,
+      });
+    }
+    return `
+      <div class="v-drawer">
+        <div class="v-drawer-title">API PRICING & FX // 等價 API 計價公式與多幣別匯率對照表</div>
+        <div class="v-rate-formula">
+          <strong>計價公式：</strong>等價成本 = (新輸入 ÷ 100萬 × Input) + (快取讀取 ÷ 100萬 × Cache) + (模型輸出/思考 ÷ 100萬 × Output)
+          <div class="v-agent-sub" style="margin-top:4px;">為什麼「快取省下金額」這麼可觀？因為命中系統快取（Prompt Caching）的輸入單價通常只有原價的 5%～25%，就像書本重點畫好螢光筆直接翻頁，不用每次重頭精讀！</div>
+        </div>
+        <div class="v-fx-bar">
+          <span class="v-agent-sub">切換顯示幣別（以 1 USD 參考匯率換算，三端同步儲存）：</span>
+          <div class="v-pills">
+            ${Object.values(currMap)
+              .map(
+                (c) =>
+                  `<button type="button" class="v-pill-btn ${c.code === activeCurr.code ? 'active' : ''}" data-curr="${esc(c.code)}">${esc(c.code)} ${esc(c.name)} (${c.rateFromUsd})</button>`
+              )
+              .join('')}
+          </div>
+        </div>
+        <div class="v-rate-table">
+          <div class="v-rate-row v-rate-head">
+            <span>模型名稱 / 計價級別</span>
+            <span>INPUT /1M</span>
+            <span>CACHE /1M</span>
+            <span>OUTPUT /1M</span>
+            <span>區間等價成本</span>
+          </div>
+          ${
+            usedRateRows.length > 0
+              ? usedRateRows
+                  .map(
+                    (r) => `
+                      <div class="v-rate-row">
+                        <span>${esc(r.name)} <em class="v-tag">${esc(r.tierLabel)}${r.estimated ? ' · 估算' : ''}</em></span>
+                        <span>$${r.input}</span>
+                        <span>$${r.cacheRead}</span>
+                        <span>$${r.output}</span>
+                        <strong class="v-cost-accent">${esc(fmtMoney(r.costUsd, data))}</strong>
+                      </div>
+                    `
+                  )
+                  .join('')
+              : `<div class="muted">目前時間區間無模型呼叫紀錄；切換至 7D / 30D 即可檢視各模型單價。</div>`
+          }
+        </div>
+        <div class="v-drawer-foot">
+          <span class="v-agent-sub">單價基準：2026 年 12 月各原廠公開 API 費率（$/1M Tokens）</span>
+          <div class="v-drawer-btns">
+            <button type="button" class="v-btn-primary" id="close-drawer-btn">CLOSE</button>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
   if (drawerMode === 'diag') {
     const d = data.diagnostics || {};
     const agy = d.agyCli || {};
@@ -929,7 +1079,7 @@ function renderDrawer(data) {
           ? `${grokDiag.path} · 掃描 ~/.grok/sessions（方案查詢：${grokDiag.error || '需在 grok 內執行 /usage'}）`
           : '未偵測到 Grok CLI';
     const reportLines = [
-      `VEKTOR Model Usage v${data.version || '2.6.0'} 診斷報告`,
+      `VEKTOR Model Usage v${data.version || '2.7.0'} 診斷報告`,
       `Antigravity CLI (agy): ${agy.state || 'not_installed'} (${agy.path || '未安裝'})`,
       `Grok CLI (grok): ${grokDiag.state || 'not_installed'} (${grokDiag.path || '未安裝'})`,
       `Node.js: ${d.nodeVersion || '--'} (${d.nodeExecPath || '--'})`,
@@ -983,7 +1133,13 @@ function renderDrawer(data) {
               <input type="checkbox" class="agent-chk" data-agent-id="${esc(a.id)}" ${a.enabled ? 'checked' : ''} />
               <div>
                 <div class="v-agent-name"><span class="p-dot" style="background:${a.color}"></span>${esc(a.name)}</div>
-                <div class="v-agent-sub">${a.installed ? `DETECTED · ${fmtNum(a.totalTokens)} TOKENS` : 'NOT DETECTED ON THIS MAC'}</div>
+                <div class="v-agent-sub">${
+                  a.id === 'geminiCli' && a.binaryInstalled === false
+                    ? 'LEGACY LOG ONLY · 未安裝 gemini CLI（非 agy）'
+                    : a.installed
+                      ? `DETECTED · ${fmtNum(a.totalTokens)} TOKENS · ${fmtMoney(a.costUsd || 0, data)}`
+                      : 'NOT DETECTED ON THIS MAC'
+                }</div>
               </div>
             </div>
             <span class="poster-badge">${a.enabled ? 'ON' : 'OFF'}</span>
@@ -1108,31 +1264,110 @@ function render() {
   ];
 
   const totalTokens = data.totalTokens || 0;
+  const cs = data.costSummary || {
+    totalUsd: 0,
+    inputUsd: 0,
+    cacheUsd: 0,
+    outputUsd: 0,
+    cacheSavedUsd: 0,
+  };
+  const activeCurr = getActiveCurrencyInfo(data);
+  const currMap = getCurrenciesMap(data);
+  const isNonUsd = activeCurr.code !== 'USD';
+
+  // 根據使用者點選的排序方式排列模型清單（BY COST 依等價花費 / BY TOKENS 依總 Token）
+  const sortedModels = [...(data.models || [])].sort((a, b) =>
+    modelSortBy === 'tokens'
+      ? b.totalTokens - a.totalTokens
+      : (b.costUsd || 0) - (a.costUsd || 0) || b.totalTokens - a.totalTokens
+  );
+
   const modelsHtml =
-    (data.models || []).length > 0
-      ? data.models
+    sortedModels.length > 0
+      ? sortedModels
           .map((m, i) => {
-            const pct = totalTokens > 0 ? Math.round((m.totalTokens / totalTokens) * 1000) / 10 : 0;
+            const tokPct = totalTokens > 0 ? Math.round((m.totalTokens / totalTokens) * 1000) / 10 : 0;
+            const costPct =
+              cs.totalUsd > 0 ? Math.round(((m.costUsd || 0) / cs.totalUsd) * 1000) / 10 : 0;
+            const barPct = modelSortBy === 'tokens' ? tokPct : costPct;
             const hues = ['#5ef2b6', '#60a5fa', '#c084fc', '#f472b6', '#f7c948', '#38bdf8'];
             const col = hues[i % hues.length];
+            const rateTxt = fmtRateTag(m.rate);
             return `
               <div class="v-m-row">
                 <div class="v-m-head">
-                  <span class="v-m-name"><span class="p-dot" style="background:${col}"></span>${esc(m.name)} <em class="v-tag">${esc(m.agentName)}</em></span>
-                  <span class="v-m-val">${fmtNum(m.totalTokens)} <em>${pct}%</em></span>
+                  <span class="v-m-name">
+                    <span class="p-dot" style="background:${col}"></span>
+                    ${esc(m.name)}
+                    <em class="v-tag">${esc(m.agentName)}</em>
+                    ${rateTxt ? `<em class="v-tag v-tag-rate" title="API 參考單價 $/1M (Input / Cache / Output)">${esc(rateTxt)}</em>` : ''}
+                  </span>
+                  <span class="v-m-val">
+                    <span class="v-m-cost-line"><strong class="v-cost-accent">${esc(fmtMoney(m.costUsd || 0, data))}</strong>${isNonUsd ? `<em class="v-cost-usd">${esc(fmtUsd(m.costUsd || 0, data))}</em>` : ''}</span>
+                    <span class="v-m-tok-line">${fmtNum(m.totalTokens)} <em>${barPct}%</em></span>
+                  </span>
                 </div>
-                <div class="v-bar"><div class="v-bar-fill" style="width:${Math.max(pct, 2)}%;background:${col}"></div></div>
+                <div class="v-bar"><div class="v-bar-fill" style="width:${Math.max(barPct, 2)}%;background:${col}"></div></div>
                 <div class="v-m-meta">
                   <span>CALLS ${m.calls}</span>
-                  <span>IN ${fmtNum(m.inputTokens)}</span>
-                  <span>CACHE ${fmtNum(m.cacheReadTokens)}</span>
-                  <span>OUT ${fmtNum(m.outputTokens)}</span>
+                  <span>IN ${fmtNum(m.inputTokens)} (${esc(fmtMoney(m.inputCostUsd || 0, data))})</span>
+                  <span>CACHE ${fmtNum(m.cacheReadTokens)} (${esc(fmtMoney(m.cacheCostUsd || 0, data))})</span>
+                  <span>OUT ${fmtNum(m.outputTokens)} (${esc(fmtMoney(m.outputCostUsd || 0, data))})</span>
+                  ${(m.cacheSavedUsd || 0) > 0.005 ? `<span class="v-saved-tag">省 ${esc(fmtMoney(m.cacheSavedUsd, data))}</span>` : ''}
                 </div>
               </div>
             `;
           })
           .join('')
       : `<div class="v-empty">NO MODEL ACTIVITY IN THIS RANGE</div>`;
+
+  // 各平台等價 API 成本對比區塊（永遠顯示所有啟用且有消耗的平台，點任一平台即可同步篩選）
+  const activePlatforms = (data.platformCosts || [])
+    .filter((p) => p.enabled && (p.calls > 0 || p.costUsd > 0))
+    .sort((a, b) => b.costUsd - a.costUsd);
+  const allPlatformsTotalUsd = activePlatforms.reduce((acc, p) => acc + (p.costUsd || 0), 0);
+  const platformCostHtml =
+    activePlatforms.length > 0
+      ? `
+        <div class="v-panel v-cost-panel">
+          <div class="v-panel-head">
+            <span>PLATFORM API EQUIVALENT COST // 各平台等價成本對比 (${esc(currentRange.toUpperCase())})</span>
+            <span class="v-cost-head-right">
+              <span>${isNonUsd ? `1 USD = ${activeCurr.rateFromUsd} ${activeCurr.code}` : 'USD BASE'}</span>
+              <button type="button" class="v-inline-link" id="open-rates-inline">單價表 →</button>
+            </span>
+          </div>
+          <div class="v-stack-bar" title="各平台等價 API 成本占比">
+            ${activePlatforms
+              .map((p) => {
+                const pct = allPlatformsTotalUsd > 0 ? Math.max(2, (p.costUsd / allPlatformsTotalUsd) * 100) : 0;
+                return `<div class="v-stack-seg" style="width:${pct.toFixed(1)}%;background:${p.color}" title="${esc(p.name)}：${esc(fmtMoney(p.costUsd, data))} (${esc(fmtUsd(p.costUsd, data))} · ${p.sharePct}%)"></div>`;
+              })
+              .join('')}
+          </div>
+          <div class="v-plat-grid">
+            ${activePlatforms
+              .map((p) => {
+                const isSelected = currentAgent === p.id;
+                return `
+                  <button type="button" class="v-plat-chip ${isSelected ? 'active' : ''}" data-plat-filter="${esc(p.id)}">
+                    <div class="v-plat-top">
+                      <span class="v-plat-name"><span class="p-dot" style="background:${p.color}"></span>${esc(p.name)}</span>
+                      <span class="v-plat-pct">${p.sharePct}%</span>
+                    </div>
+                    <div class="v-plat-val">
+                      <strong>${esc(fmtMoney(p.costUsd, data))}</strong>
+                      ${isNonUsd ? `<em>${esc(fmtUsd(p.costUsd, data))}</em>` : ''}
+                    </div>
+                    <div class="v-plat-sub">${fmtNum(p.totalTokens)} · ${p.calls} CALLS${p.cacheSavedUsd > 0.01 ? ` · 省 ${esc(fmtMoney(p.cacheSavedUsd, data))}` : ''}</div>
+                  </button>
+                `;
+              })
+              .join('')}
+          </div>
+        </div>
+      `
+      : '';
 
   const timeline = data.timeline || [];
   const maxB = timeline.reduce((acc, b) => Math.max(acc, b.totalTokens || 0), 0);
@@ -1144,7 +1379,7 @@ function render() {
               const h = maxB > 0 ? Math.max(6, Math.round((b.totalTokens / maxB) * 100)) : 6;
               const lbl = b.label.includes(' ') ? b.label.split(' ')[1].slice(0, 2) + 'H' : b.label.slice(5);
               return `
-                <div class="v-spec-col" title="${esc(b.label)} · ${fmtNum(b.totalTokens)} TOKENS (${b.calls}×)">
+                <div class="v-spec-col" title="${esc(b.label)} · ${fmtNum(b.totalTokens)} TOKENS · ${esc(fmtMoney(b.costUsd || 0, data))} (${b.calls}×)">
                   <div class="v-spec-area"><div class="v-spec-bar" style="height:${h}%"></div></div>
                   <div class="v-spec-lbl">${esc(lbl)}</div>
                 </div>
@@ -1159,12 +1394,15 @@ function render() {
       ? data.topConversations
           .map(
             (c) => `
-              <div class="v-conv-row">
+              <div class="v-conv-row" title="等價成本 ${esc(fmtMoney(c.costUsd || 0, data))}（${esc(fmtUsd(c.costUsd || 0, data))} USD）">
                 <div class="v-conv-left">
                   <div class="v-conv-title"><em class="v-tag">${esc(c.agentName)}</em>${esc(c.title)}</div>
                   <div class="v-conv-sub">${esc(c.models.join(' / '))} · ${c.calls} CALLS</div>
                 </div>
-                <div class="v-conv-tok">${fmtNum(c.totalTokens)}</div>
+                <div class="v-conv-right">
+                  <div class="v-conv-cost">${esc(fmtMoney(c.costUsd || 0, data))}</div>
+                  <div class="v-conv-tok">${fmtNum(c.totalTokens)}</div>
+                </div>
               </div>
             `
           )
@@ -1180,6 +1418,7 @@ function render() {
         </div>
         ${renderVektorLogo()}
         <div class="v-nav-group v-nav-right">
+          <button type="button" class="v-link ${drawerMode === 'rates' ? 'active' : ''}" id="open-rates-btn">RATES</button>
           <button type="button" class="v-link ${drawerMode === 'diag' ? 'active' : ''}" id="open-diag-btn">DIAG</button>
           <button type="button" class="v-link ${drawerMode === 'agents' ? 'active' : ''}" id="open-agents-btn">AGENTS</button>
           <button type="button" class="v-link ${drawerMode === 'calibrate' ? 'active' : ''}" id="open-cal-btn">CALIBRATE</button>
@@ -1231,26 +1470,52 @@ function render() {
               (r) =>
                 `<button type="button" class="v-pill-btn ${r.id === currentRange ? 'active' : ''}" data-range="${r.id}">${r.label}</button>`
             ).join('')}
+            <select id="currency-select" class="v-pill-select" title="切換 API 等價成本換算幣別">
+              ${Object.values(currMap)
+                .map(
+                  (c) =>
+                    `<option value="${esc(c.code)}" ${c.code === activeCurr.code ? 'selected' : ''}>${esc(c.code)} ${esc(c.symbol)}</option>`
+                )
+                .join('')}
+            </select>
             <button type="button" class="v-pill-btn" id="refresh-btn-2" ${isLoading ? 'disabled' : ''}>${isLoading ? '…' : '↻'}</button>
           </div>
         </div>
 
         <div class="v-kpis">
+          <div class="v-kpi v-kpi-cost">
+            <span>API EQUIV COST · ${esc(currentRange.toUpperCase())}</span>
+            <strong>${esc(fmtMoney(cs.totalUsd, data))}</strong>
+            <em>${
+              isNonUsd
+                ? `${esc(fmtUsd(cs.totalUsd, data))} USD · 省 ${esc(fmtMoney(cs.cacheSavedUsd, data))}`
+                : `CACHE 省 ${esc(fmtUsd(cs.cacheSavedUsd, data))} · 原價 ${esc(fmtUsd(cs.withoutCacheUsd || cs.totalUsd, data))}`
+            }</em>
+          </div>
           <div class="v-kpi"><span>TOTAL TOKENS</span><strong>${fmtNum(data.totalTokens)}</strong><em>${data.totalCalls} CALLS · ${data.totalConversations} SESSIONS</em></div>
-          <div class="v-kpi"><span>CACHE HIT RATE</span><strong>${data.cacheHitRate}%</strong><em>READ ${fmtNum(data.cacheReadTokens)}</em></div>
-          <div class="v-kpi"><span>FRESH INPUT</span><strong>${fmtNum(data.inputTokens)}</strong><em>NON-CACHED PROMPT</em></div>
-          <div class="v-kpi"><span>MODEL OUTPUT</span><strong>${fmtNum(data.outputTokens)}</strong><em>REASONING + REPLY</em></div>
+          <div class="v-kpi"><span>CACHE HIT RATE</span><strong>${data.cacheHitRate}%</strong><em>READ ${fmtNum(data.cacheReadTokens)} · ${esc(fmtMoney(cs.cacheUsd, data))}</em></div>
+          <div class="v-kpi"><span>FRESH INPUT</span><strong>${fmtNum(data.inputTokens)}</strong><em>API ${esc(fmtMoney(cs.inputUsd, data))}</em></div>
+          <div class="v-kpi"><span>MODEL OUTPUT</span><strong>${fmtNum(data.outputTokens)}</strong><em>API ${esc(fmtMoney(cs.outputUsd, data))}</em></div>
         </div>
+
+        ${platformCostHtml}
 
         <div class="v-panels-grid">
           <div class="v-panel">
-            <div class="v-panel-head"><span>MODEL DISTRIBUTION</span><span>${fmtTime(data.generatedAt)}</span></div>
+            <div class="v-panel-head">
+              <span>MODEL DISTRIBUTION</span>
+              <span class="v-sort-group">
+                <button type="button" class="v-mini-tab ${modelSortBy === 'cost' ? 'active' : ''}" data-sort="cost">BY COST</button>
+                <button type="button" class="v-mini-tab ${modelSortBy === 'tokens' ? 'active' : ''}" data-sort="tokens">BY TOKENS</button>
+                <span>${fmtTime(data.generatedAt)}</span>
+              </span>
+            </div>
             <div class="v-m-list">${modelsHtml}</div>
           </div>
           <div class="v-panel">
             <div class="v-panel-head"><span>USAGE SPECTRUM</span><span>${currentRange.toUpperCase()}</span></div>
             ${timelineHtml}
-            <div class="v-panel-head" style="margin-top:14px"><span>TOP SESSIONS</span><span>BY TOKENS</span></div>
+            <div class="v-panel-head" style="margin-top:14px"><span>TOP SESSIONS</span><span>BY API COST</span></div>
             <div class="v-conv-list">${convHtml}</div>
           </div>
         </div>
@@ -1475,7 +1740,74 @@ function bindEvents(root, cards) {
     }
   });
 
-  // 抽屜開關
+  // 幣別切換（即時 0ms 更新畫面並同步儲存到設定檔，讓桌面懸浮窗也跟著換算）
+  const applyCurrencyChange = async (nextCurr) => {
+    if (!nextCurr) return;
+    selectedCurrency = nextCurr;
+    playBlip(920, 0.04);
+    showToast(`CURRENCY → ${nextCurr}`);
+    render();
+    try {
+      const next = await callBackend('settings', {
+        currency: nextCurr,
+        range: currentRange,
+        agentFilter: currentAgent,
+      });
+      if (next) currentData = next;
+      render();
+    } catch {}
+  };
+
+  const currSelect = document.getElementById('currency-select');
+  if (currSelect) {
+    currSelect.addEventListener('change', (e) => applyCurrencyChange(e.target.value));
+  }
+  root.querySelectorAll('.v-pill-btn[data-curr]').forEach((b) => {
+    b.addEventListener('click', () => applyCurrencyChange(b.getAttribute('data-curr')));
+  });
+
+  // 模型列表排序切換（BY COST / BY TOKENS）
+  root.querySelectorAll('.v-mini-tab[data-sort]').forEach((b) => {
+    b.addEventListener('click', () => {
+      const next = b.getAttribute('data-sort');
+      if (next && next !== modelSortBy) {
+        modelSortBy = next;
+        playBlip(720, 0.035);
+        render();
+      }
+    });
+  });
+
+  // 點擊各平台等價成本卡片：立即同步篩選下方分析與上方海報焦點
+  root.querySelectorAll('.v-plat-chip[data-plat-filter]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const target = btn.getAttribute('data-plat-filter');
+      if (!target) return;
+      const next = currentAgent === target ? 'all' : target;
+      currentAgent = next;
+      if (next !== 'all') {
+        const matchIdx = cards.findIndex((c) => c.filterKey === next || c.agentId === next);
+        if (matchIdx !== -1) activeCardIdx = matchIdx;
+      }
+      playBlip(880, 0.04);
+      fetchLatest();
+    });
+  });
+
+  // 抽屜開關（RATES 單價表 / DIAG 診斷 / AGENTS / CALIBRATE）
+  ['open-rates-btn', 'open-rates-inline'].forEach((id) => {
+    const el = document.getElementById(id);
+    if (el) {
+      el.addEventListener('click', () => {
+        feedbackMsg = '';
+        feedbackIsError = false;
+        drawerMode = id === 'open-rates-inline' ? 'rates' : drawerMode === 'rates' ? null : 'rates';
+        playBlip(660, 0.04);
+        render();
+      });
+    }
+  });
+
   ['open-diag-btn', 'banner-open-diag'].forEach((id) => {
     const el = document.getElementById(id);
     if (el) {
@@ -1790,7 +2122,7 @@ if (isHttpMode) {
   await fetchLatest();
   setupAutoRefresh();
 } else {
-  mcpApp = new App({ name: 'Model Usage', version: '2.6.0' }, {});
+  mcpApp = new App({ name: 'Model Usage', version: '2.7.0' }, {});
   mcpApp.ontoolinput = ({ arguments: args }) => {
     if (args?.range) currentRange = args.range;
     if (args?.agent) currentAgent = args.agent;

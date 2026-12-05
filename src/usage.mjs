@@ -13,6 +13,14 @@ import {
 } from './scanners.mjs';
 import { getOfficialAntigravityQuota } from './agy-quota.mjs';
 import { getOfficialGrokQuota } from './grok-quota.mjs';
+import {
+  CURRENCIES,
+  calculateTokenCost,
+  convertUsd,
+  formatCurrencyValue,
+  getCurrencyInfo,
+  roundUsd,
+} from './pricing.mjs';
 
 const MAX_CONVERSATIONS_IN_RANKING = 12;
 export const DEFAULT_RANGE = '24h';
@@ -579,7 +587,7 @@ export async function collectUsageStats(
     menuParts.push(`GK:${Math.round(grokQuota.remainingPercent)}%`);
   }
 
-  // 彙整各 Agent 摘要資訊（方便前端顯示各 Agent 卡片與切換篩選）
+  // 彙整各 Agent 摘要資訊（含該區間的等價 API 成本與快取省下金額，方便前端顯示各平台花費）
   const agents = Object.keys(AGENT_META).map((id) => {
     const res = rawByAgent[id];
     const inRange = res.events.filter(
@@ -588,10 +596,21 @@ export async function collectUsageStats(
     let inp = 0;
     let cac = 0;
     let out = 0;
+    let costUsd = 0;
+    let inputCostUsd = 0;
+    let cacheCostUsd = 0;
+    let outputCostUsd = 0;
+    let cacheSavedUsd = 0;
     for (const e of inRange) {
       inp += e.inputTokens;
       cac += e.cacheReadTokens;
       out += e.outputTokens;
+      const c = calculateTokenCost(e.model, e.inputTokens, e.cacheReadTokens, e.outputTokens, id);
+      costUsd += c.totalCostUsd;
+      inputCostUsd += c.inputCostUsd;
+      cacheCostUsd += c.cacheCostUsd;
+      outputCostUsd += c.outputCostUsd;
+      cacheSavedUsd += c.cacheSavedUsd;
     }
     return {
       ...AGENT_META[id],
@@ -601,14 +620,83 @@ export async function collectUsageStats(
           : id === 'grok'
             ? Boolean(res.installed || grokOfficial?.installed)
             : res.installed,
+      binaryInstalled: id === 'geminiCli' ? Boolean(res.binaryInstalled) : undefined,
       enabled: Boolean(config.enabledAgents[id]),
       calls: inRange.length,
       inputTokens: inp,
       cacheReadTokens: cac,
       outputTokens: out,
       totalTokens: inp + cac + out,
+      costUsd: roundUsd(costUsd, 4),
+      inputCostUsd: roundUsd(inputCostUsd, 4),
+      cacheCostUsd: roundUsd(cacheCostUsd, 4),
+      outputCostUsd: roundUsd(outputCostUsd, 4),
+      cacheSavedUsd: roundUsd(cacheSavedUsd, 4),
     };
   });
+
+  // 細分至 6 大平台／額度池的等價 API 成本清單（將 Antigravity 拆為 Gemini 與 Claude/GPT 兩個獨立池）
+  const platformDefs = [
+    { id: 'ag-gemini', agentId: 'antigravity', name: 'Antigravity · Gemini', short: 'AG·GEM', color: '#38BDF8' },
+    { id: 'ag-claude', agentId: 'antigravity', name: 'Antigravity · Claude/GPT', short: 'AG·CLD', color: '#F472B6' },
+    { id: 'codex', agentId: 'codex', name: 'OpenAI Codex', short: 'CODEX', color: '#5EF2B6' },
+    { id: 'claudeCode', agentId: 'claudeCode', name: 'Claude Code', short: 'CC·CLI', color: '#F7C948' },
+    { id: 'geminiCli', agentId: 'geminiCli', name: 'Gemini CLI', short: 'G·CLI', color: '#A78BFA' },
+    { id: 'grok', agentId: 'grok', name: 'Grok CLI', short: 'GROK', color: '#EC4899' },
+  ];
+  const platformAcc = Object.fromEntries(
+    platformDefs.map((d) => [
+      d.id,
+      {
+        ...d,
+        enabled: Boolean(config.enabledAgents[d.agentId]),
+        calls: 0,
+        inputTokens: 0,
+        cacheReadTokens: 0,
+        outputTokens: 0,
+        totalTokens: 0,
+        costUsd: 0,
+        inputCostUsd: 0,
+        cacheCostUsd: 0,
+        outputCostUsd: 0,
+        cacheSavedUsd: 0,
+      },
+    ])
+  );
+  for (const [agentId, res] of Object.entries(rawByAgent)) {
+    if (!config.enabledAgents[agentId]) continue;
+    for (const ev of res.events) {
+      if (rangeCutoffMs !== null && ev.ts < rangeCutoffMs) continue;
+      let pKey = agentId;
+      if (agentId === 'antigravity') {
+        const pool = classifyAntigravityPool(ev.model);
+        pKey = pool === 'antigravityClaude' ? 'ag-claude' : 'ag-gemini';
+      }
+      const p = platformAcc[pKey];
+      if (!p) continue;
+      const c = calculateTokenCost(ev.model, ev.inputTokens, ev.cacheReadTokens, ev.outputTokens, agentId);
+      p.calls += 1;
+      p.inputTokens += ev.inputTokens;
+      p.cacheReadTokens += ev.cacheReadTokens;
+      p.outputTokens += ev.outputTokens;
+      p.totalTokens += ev.inputTokens + ev.cacheReadTokens + ev.outputTokens;
+      p.costUsd += c.totalCostUsd;
+      p.inputCostUsd += c.inputCostUsd;
+      p.cacheCostUsd += c.cacheCostUsd;
+      p.outputCostUsd += c.outputCostUsd;
+      p.cacheSavedUsd += c.cacheSavedUsd;
+    }
+  }
+  const allPlatformsUsd = Object.values(platformAcc).reduce((s, p) => s + p.costUsd, 0);
+  const platformCosts = Object.values(platformAcc).map((p) => ({
+    ...p,
+    costUsd: roundUsd(p.costUsd, 4),
+    inputCostUsd: roundUsd(p.inputCostUsd, 4),
+    cacheCostUsd: roundUsd(p.cacheCostUsd, 4),
+    outputCostUsd: roundUsd(p.outputCostUsd, 4),
+    cacheSavedUsd: roundUsd(p.cacheSavedUsd, 4),
+    sharePct: allPlatformsUsd > 0 ? Math.round((p.costUsd / allPlatformsUsd) * 1000) / 10 : 0,
+  }));
 
   // 根據目前選擇的 agentFilter 彙整下方詳細分析（同時支援 ag-gemini / ag-claude 細分池同步）
   const validFilter =
@@ -625,6 +713,12 @@ export async function collectUsageStats(
   let cacheReadTokens = 0;
   let outputTokens = 0;
   let totalTokens = 0;
+  let totalCostUsd = 0;
+  let inputCostUsd = 0;
+  let cacheCostUsd = 0;
+  let outputCostUsd = 0;
+  let cacheSavedUsd = 0;
+  let withoutCacheCostUsd = 0;
 
   const modelMap = new Map();
   const bucketMap = new Map();
@@ -644,6 +738,8 @@ export async function collectUsageStats(
       let convInp = 0;
       let convCac = 0;
       let convOut = 0;
+      let convCostUsd = 0;
+      let convSavedUsd = 0;
       let convLastTs = 0;
       const convModels = new Set();
 
@@ -657,17 +753,32 @@ export async function collectUsageStats(
           continue;
         }
         const evTot = ev.inputTokens + ev.cacheReadTokens + ev.outputTokens;
+        const evCost = calculateTokenCost(
+          ev.model,
+          ev.inputTokens,
+          ev.cacheReadTokens,
+          ev.outputTokens,
+          agentId
+        );
 
         totalCalls += 1;
         inputTokens += ev.inputTokens;
         cacheReadTokens += ev.cacheReadTokens;
         outputTokens += ev.outputTokens;
         totalTokens += evTot;
+        totalCostUsd += evCost.totalCostUsd;
+        inputCostUsd += evCost.inputCostUsd;
+        cacheCostUsd += evCost.cacheCostUsd;
+        outputCostUsd += evCost.outputCostUsd;
+        cacheSavedUsd += evCost.cacheSavedUsd;
+        withoutCacheCostUsd += evCost.withoutCacheCostUsd;
 
         convCalls += 1;
         convInp += ev.inputTokens;
         convCac += ev.cacheReadTokens;
         convOut += ev.outputTokens;
+        convCostUsd += evCost.totalCostUsd;
+        convSavedUsd += evCost.cacheSavedUsd;
         if (ev.ts > convLastTs) convLastTs = ev.ts;
         convModels.add(formatModelName(ev.model));
 
@@ -683,6 +794,12 @@ export async function collectUsageStats(
             cacheReadTokens: 0,
             outputTokens: 0,
             totalTokens: 0,
+            costUsd: 0,
+            inputCostUsd: 0,
+            cacheCostUsd: 0,
+            outputCostUsd: 0,
+            cacheSavedUsd: 0,
+            rate: evCost.rate,
           });
         }
         const m = modelMap.get(mKey);
@@ -691,6 +808,11 @@ export async function collectUsageStats(
         m.cacheReadTokens += ev.cacheReadTokens;
         m.outputTokens += ev.outputTokens;
         m.totalTokens += evTot;
+        m.costUsd += evCost.totalCostUsd;
+        m.inputCostUsd += evCost.inputCostUsd;
+        m.cacheCostUsd += evCost.cacheCostUsd;
+        m.outputCostUsd += evCost.outputCostUsd;
+        m.cacheSavedUsd += evCost.cacheSavedUsd;
 
         const bKey = getBucketKey(new Date(ev.ts), useHourly);
         if (!bucketMap.has(bKey)) {
@@ -698,11 +820,13 @@ export async function collectUsageStats(
             label: bKey,
             sortTs: ev.ts,
             totalTokens: 0,
+            costUsd: 0,
             calls: 0,
           });
         }
         const b = bucketMap.get(bKey);
         b.totalTokens += evTot;
+        b.costUsd += evCost.totalCostUsd;
         b.calls += 1;
       }
 
@@ -715,12 +839,52 @@ export async function collectUsageStats(
           title: conv.title,
           calls: convCalls,
           totalTokens: convInp + convCac + convOut,
+          costUsd: roundUsd(convCostUsd, 4),
+          cacheSavedUsd: roundUsd(convSavedUsd, 4),
           models: Array.from(convModels),
           lastActiveAt: new Date(convLastTs).toISOString(),
         });
       }
     }
   }
+
+  const currInfo = getCurrencyInfo(config.currency);
+  const costSummary = {
+    currency: currInfo.code,
+    symbol: currInfo.symbol,
+    currencyName: currInfo.name,
+    rateFromUsd: currInfo.rateFromUsd,
+    decimals: currInfo.decimals,
+    totalUsd: roundUsd(totalCostUsd, 4),
+    inputUsd: roundUsd(inputCostUsd, 4),
+    cacheUsd: roundUsd(cacheCostUsd, 4),
+    outputUsd: roundUsd(outputCostUsd, 4),
+    cacheSavedUsd: roundUsd(cacheSavedUsd, 4),
+    withoutCacheUsd: roundUsd(withoutCacheCostUsd, 4),
+    totalConverted: roundUsd(convertUsd(totalCostUsd, currInfo.code), 2),
+    cacheSavedConverted: roundUsd(convertUsd(cacheSavedUsd, currInfo.code), 2),
+    formattedTotal: formatCurrencyValue(totalCostUsd, currInfo.code),
+    formattedUsd: formatCurrencyValue(totalCostUsd, 'USD'),
+    formattedCacheSaved: formatCurrencyValue(cacheSavedUsd, currInfo.code),
+    currencies: CURRENCIES,
+  };
+
+  const modelsOut = Array.from(modelMap.values())
+    .map((m) => ({
+      ...m,
+      costUsd: roundUsd(m.costUsd, 4),
+      inputCostUsd: roundUsd(m.inputCostUsd, 4),
+      cacheCostUsd: roundUsd(m.cacheCostUsd, 4),
+      outputCostUsd: roundUsd(m.outputCostUsd, 4),
+      cacheSavedUsd: roundUsd(m.cacheSavedUsd, 4),
+      costSharePct: totalCostUsd > 0 ? Math.round((m.costUsd / totalCostUsd) * 1000) / 10 : 0,
+    }))
+    .sort((a, b) => b.costUsd - a.costUsd || b.totalTokens - a.totalTokens);
+
+  const timelineOut = Array.from(bucketMap.values())
+    .map((b) => ({ ...b, costUsd: roundUsd(b.costUsd, 4) }))
+    .sort((a, b) => a.sortTs - b.sortTs)
+    .slice(-24);
 
   const totalPrompt = inputTokens + cacheReadTokens;
   const cacheHitRate =
@@ -789,7 +953,7 @@ export async function collectUsageStats(
   }
 
   return {
-    version: '2.6.0',
+    version: '2.7.0',
     range: validRange,
     agentFilter: validFilter,
     generatedAt: new Date(now).toISOString(),
@@ -829,12 +993,12 @@ export async function collectUsageStats(
     outputTokens,
     totalTokens,
     cacheHitRate,
-    models: Array.from(modelMap.values()).sort((a, b) => b.totalTokens - a.totalTokens),
-    timeline: Array.from(bucketMap.values())
-      .sort((a, b) => a.sortTs - b.sortTs)
-      .slice(-24),
+    costSummary,
+    platformCosts,
+    models: modelsOut,
+    timeline: timelineOut,
     topConversations: convTotals
-      .sort((a, b) => b.totalTokens - a.totalTokens)
+      .sort((a, b) => b.costUsd - a.costUsd || b.totalTokens - a.totalTokens)
       .slice(0, MAX_CONVERSATIONS_IN_RANKING),
     quotas: {
       countMode: config.countMode,
@@ -900,6 +1064,7 @@ export async function updateSettings(input = {}) {
   const next = {
     version: 3,
     countMode: input.countMode || prev.countMode,
+    currency: input.currency || prev.currency,
     enabledAgents: {
       ...prev.enabledAgents,
       ...(input.enabledAgents || {}),

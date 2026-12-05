@@ -2,6 +2,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 
+import { DEFAULT_CURRENCY, VALID_CURRENCY_CODES } from './pricing.mjs';
+
 /**
  * 重要可調參數設定區（新手調整指南）
  * ------------------------------------------------------------
@@ -14,7 +16,11 @@ import os from 'node:os';
  *      - 調高 cacheRead：長對話高快取時進度條掉得更快。
  *      - 調高 output：長回覆對額度的影響更大。
  *
- * 2. DEFAULT_CONFIG.pools（各額度池預設滿格容量，單位：百萬加權單位 / M）：
+ * 2. DEFAULT_CONFIG.currency（等價 API 成本顯示幣別）：
+ *    用途：控制儀表板與懸浮小窗將 API 美元成本換算成哪一種貨幣顯示（預設 HKD 港幣）。
+ *    可選值：'HKD' | 'USD' | 'TWD' | 'CNY' | 'JPY'（也可在儀表板一鍵即時切換）。
+ *
+ * 3. DEFAULT_CONFIG.pools（各額度池預設滿格容量，單位：百萬加權單位 / M）：
  *    - antigravityGemini：5 小時 10.4M / 每週 36.5M
  *    - antigravityClaude：5 小時 0.76M / 每週 1.51M
  *    - claudeCode：5 小時 1.5M / 每週 10.0M
@@ -29,6 +35,7 @@ export const TOKEN_WEIGHTS = {
 export const DEFAULT_CONFIG = {
   version: 3,
   countMode: 'weighted', // 'weighted' | 'non_cache' | 'total'
+  currency: DEFAULT_CURRENCY, // 'HKD' | 'USD' | 'TWD' | 'CNY' | 'JPY'
   enabledAgents: {
     antigravity: true,
     codex: true,
@@ -133,6 +140,10 @@ export function sanitizeConfig(raw = {}) {
   const countMode = validModes.includes(raw.countMode)
     ? raw.countMode
     : DEFAULT_CONFIG.countMode;
+  const rawCurr = String(raw.currency || DEFAULT_CONFIG.currency).toUpperCase();
+  const currency = VALID_CURRENCY_CODES.includes(rawCurr)
+    ? rawCurr
+    : DEFAULT_CONFIG.currency;
 
   const oldGemini = raw.pools?.antigravityGemini || raw.pools?.gemini;
   const oldClaude = raw.pools?.antigravityClaude || raw.pools?.claudeGpt;
@@ -141,6 +152,7 @@ export function sanitizeConfig(raw = {}) {
   return {
     version: 3,
     countMode,
+    currency,
     enabledAgents: {
       antigravity: agentsSrc.antigravity !== false,
       codex: agentsSrc.codex !== false,
