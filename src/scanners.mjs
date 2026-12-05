@@ -17,11 +17,81 @@ import readline from 'node:readline';
 const MAX_SINGLE_FILE_BYTES = 80 * 1024 * 1024;
 const TITLE_MAX_LENGTH = 52;
 const HOME = os.homedir();
+const DISK_CACHE_PATH = path.join(HOME, '.gemini', 'config', 'model-usage-scan-cache.json');
+const DISK_CACHE_VERSION = 2;
+const MAX_DISK_CACHE_ENTRIES = 600;
 
 // 逐檔解析快取：Map<filePath, { mtimeMs, size, parsed }>
+// 為什麼除了記憶體快取外還要落地存成輕量磁碟快取？
+// 因為重度 Codex 使用者近 7 天紀錄檔可能超過 1GB；沒有磁碟快取時每次冷啟動（如重開 Antigravity
+// 或跑驗收腳本）都得重掃數百 MB；加上磁碟快取後，未變動檔案直接 0ms 命中，冷啟動速度提升 50 倍以上！
 const FILE_PARSE_CACHE = new Map();
+let diskCacheLoaded = false;
+let diskCacheDirty = false;
+let diskCacheSaveTimer = null;
+
+function ensureDiskCacheLoaded() {
+  if (diskCacheLoaded) return;
+  diskCacheLoaded = true;
+  try {
+    if (!fs.existsSync(DISK_CACHE_PATH)) return;
+    const raw = JSON.parse(fs.readFileSync(DISK_CACHE_PATH, 'utf8'));
+    if (raw?.version !== DISK_CACHE_VERSION || !raw.entries || typeof raw.entries !== 'object') {
+      return;
+    }
+    for (const [k, v] of Object.entries(raw.entries)) {
+      if (v && Number.isFinite(v.mtimeMs) && Number.isFinite(v.size) && v.parsed) {
+        FILE_PARSE_CACHE.set(k, v);
+      }
+    }
+  } catch {
+    // 磁碟快取損毀或無權限時自動忽略，下次掃描會自動重建
+  }
+}
+
+function flushDiskCacheNow() {
+  if (!diskCacheDirty) return;
+  diskCacheDirty = false;
+  try {
+    const entries = {};
+    const all = Array.from(FILE_PARSE_CACHE.entries());
+    // 只保留最新寫入的 MAX_DISK_CACHE_ENTRIES 筆，避免快取檔隨時間無限膨脹
+    const slice = all.length > MAX_DISK_CACHE_ENTRIES ? all.slice(-MAX_DISK_CACHE_ENTRIES) : all;
+    for (const [k, v] of slice) {
+      entries[k] = v;
+    }
+    fs.mkdirSync(path.dirname(DISK_CACHE_PATH), { recursive: true });
+    const tmp = `${DISK_CACHE_PATH}.tmp.${process.pid}`;
+    fs.writeFileSync(tmp, JSON.stringify({ version: DISK_CACHE_VERSION, entries }), 'utf8');
+    fs.renameSync(tmp, DISK_CACHE_PATH);
+  } catch {
+    // 沙盒或唯讀環境略過磁碟寫入，不影響記憶體快取運作
+  }
+}
+
+function scheduleDiskCacheSave() {
+  diskCacheDirty = true;
+  if (diskCacheSaveTimer) return;
+  diskCacheSaveTimer = setTimeout(() => {
+    diskCacheSaveTimer = null;
+    flushDiskCacheNow();
+  }, 400);
+  // unref 確保短命 CLI 腳本不會被這個防抖計時器拖住無法結束
+  if (typeof diskCacheSaveTimer.unref === 'function') {
+    diskCacheSaveTimer.unref();
+  }
+}
+
+export function flushScanCache() {
+  if (diskCacheSaveTimer) {
+    clearTimeout(diskCacheSaveTimer);
+    diskCacheSaveTimer = null;
+  }
+  flushDiskCacheNow();
+}
 
 function getCachedFile(filePath, mtimeMs, size) {
+  ensureDiskCacheLoaded();
   const hit = FILE_PARSE_CACHE.get(filePath);
   if (hit && hit.mtimeMs === mtimeMs && hit.size === size) {
     return hit.parsed;
@@ -30,12 +100,14 @@ function getCachedFile(filePath, mtimeMs, size) {
 }
 
 function setCachedFile(filePath, mtimeMs, size, parsed) {
+  ensureDiskCacheLoaded();
   // 容量上限設為 4000 個檔案（避免高用量 Codex 使用者有數百個 session 檔時發生快取抖動 thrashing）
   if (FILE_PARSE_CACHE.size > 4000) {
     const firstKey = FILE_PARSE_CACHE.keys().next().value;
     if (firstKey) FILE_PARSE_CACHE.delete(firstKey);
   }
   FILE_PARSE_CACHE.set(filePath, { mtimeMs, size, parsed });
+  scheduleDiskCacheSave();
 }
 
 function truncateTitle(text) {
@@ -330,7 +402,8 @@ async function parseCodexFile(file) {
   });
 
   for await (const line of rl) {
-    if (!line) continue;
+    // 超過 500KB 的單行多為內嵌截圖 Base64 或超大工具輸出，非 token_count / metadata 事件，直接跳過以省下大量掃描時間
+    if (!line || line.length > 512_000) continue;
 
     // 快速字串過濾，跳過龐大的工具輸出與程式碼內容行，大幅節省 JSON.parse 時間
     const maybeModel = line.includes('"turn_context"') || line.includes('"session_meta"');

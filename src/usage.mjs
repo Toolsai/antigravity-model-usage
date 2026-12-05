@@ -10,6 +10,7 @@ import {
   scanClaudeCode,
   scanGeminiCli,
   scanGrok,
+  flushScanCache,
 } from './scanners.mjs';
 import { getOfficialAntigravityQuota } from './agy-quota.mjs';
 import { getOfficialGrokQuota } from './grok-quota.mjs';
@@ -306,21 +307,26 @@ export async function collectUsageStats(
   const cutoff5hMs = now - FIVE_HOURS_MS;
   const cutoff7dMs = now - SEVEN_DAYS_MS;
 
-  // 為了計算所有 7 天額度池，掃描截止時間取目前頁籤與 7 天中較早者
+  // 為了計算推算型 7 天額度池（Antigravity / Claude Code），掃描截止時間取目前頁籤與 7 天中較早者；
+  // 而 OpenAI Codex 已由最新檔直接讀取官方 rate_limits，只需掃描「目前頁籤與 5h 中較早者」，
+  // 可避免重度 Codex 使用者在預設 24H 畫面冷啟動時白掃上 GB 的舊紀錄檔！
   const scanCutoffMs =
     rangeCutoffMs === null ? null : Math.min(rangeCutoffMs, cutoff7dMs);
+  const codexCutoffMs =
+    rangeCutoffMs === null ? null : Math.min(rangeCutoffMs, cutoff5hMs);
   const useHourly = validRange === '5h' || validRange === '24h';
 
   // 平行掃描五個本機 AI Agent + 官方 agy / grok CLI 即時額度（互不阻塞，速度快）
   const [agRes, cxRes, ccRes, gcRes, gkRes, agyOfficial, grokOfficial] = await Promise.all([
     scanAntigravity(scanCutoffMs),
-    scanCodex(scanCutoffMs),
+    scanCodex(codexCutoffMs),
     scanClaudeCode(scanCutoffMs),
     scanGeminiCli(scanCutoffMs),
     scanGrok(scanCutoffMs),
     getOfficialAntigravityQuota({ force: Boolean(options?.force) }),
     getOfficialGrokQuota({ force: Boolean(options?.force) }),
   ]);
+  flushScanCache();
 
   const rawByAgent = {
     antigravity: agRes,
