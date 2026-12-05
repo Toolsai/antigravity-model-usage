@@ -3,11 +3,11 @@
 > 專為 **Antigravity 2.0** 與重度 AI 開發者打造的**多 Agent 額度監控儀表板 ＋ macOS 桌面懸浮小窗**。
 > 不用再每次翻進設定頁查額度，一眼掌握所有 AI 工具的剩餘容量、重置倒數與背景任務狀態！
 
-[![Version](https://img.shields.io/badge/version-v2.5.0-5ef2b6?style=flat-square&labelColor=0f0e14)](https://github.com/Toolsai/antigravity-model-usage/releases/latest)
+[![Version](https://img.shields.io/badge/version-v2.6.0-5ef2b6?style=flat-square&labelColor=0f0e14)](https://github.com/Toolsai/antigravity-model-usage/releases/latest)
 [![Platform](https://img.shields.io/badge/platform-macOS%20%7C%20Windows-60a5fa?style=flat-square&labelColor=0f0e14)](#三種超簡單安裝方式)
 [![Zero Dependency](https://img.shields.io/badge/install-Zero%20npm%20install-c084fc?style=flat-square&labelColor=0f0e14)](#三種超簡單安裝方式)
 
-👉 **[點此直接下載最新版 v2.5.0 安裝壓縮檔（GitHub Releases）](https://github.com/Toolsai/antigravity-model-usage/releases/latest)**
+👉 **[點此直接下載最新版 v2.6.0 安裝壓縮檔（GitHub Releases）](https://github.com/Toolsai/antigravity-model-usage/releases/latest)**
 
 ![VEKTOR AI Agent 用量監控中心總覽](docs/images/hero-preview.png)
 
@@ -15,7 +15,7 @@
 
 ## 🎯 這個工具能幫你解決什麼問題？
 
-* **不用再反覆點開設定查額度**：把 **Antigravity（Gemini / Claude & GPT）**、**OpenAI Codex**、**Claude Code**、**Gemini CLI** 整合在同一個畫面，剩幾 %、還有多久重置一目了然。
+* **不用再反覆點開設定查額度**：把 **Antigravity（Gemini / Claude & GPT）**、**OpenAI Codex**、**Claude Code**、**Gemini CLI**、**Grok CLI** 整合在同一個畫面，點擊上方卡片即可雙向同步篩選下方模型與對話數據。
 * **直連官方真實數據，不再靠猜**：搭配官方 **Antigravity CLI（`agy`）** 與 **Codex 官方紀錄**，直接顯示綠色 **`OFFICIAL LIVE`** 官方真實剩餘額度（沒裝 `agy` 也會自動切換本機日誌演算法，完全不報錯）。
 * **多開任務不漏接**：桌面懸浮小窗即時顯示各個 Agent 有幾個任務**正在跑（`▶`）**、幾個**剛完成未讀（`●`）**，滑鼠移過去就能一鍵標記已讀或摺疊隱藏。
 * **三個入口同步聯動**：**Antigravity 左側邊欄獨立圖示**、**macOS 桌面懸浮小窗**、**頂部 Menu Bar** 共用同一份設定，開關 Agent 或刷新數據三邊同步！
@@ -50,11 +50,11 @@
 
 ### 方式一：交給你的 Antigravity 自動裝好（最推薦 ⭐）
 
-1. 到 **[Releases 最新版本](https://github.com/Toolsai/antigravity-model-usage/releases/latest)** 下載 **`antigravity-model-usage-v2.5.0.zip`**。
+1. 到 **[Releases 最新版本](https://github.com/Toolsai/antigravity-model-usage/releases/latest)** 下載 **`antigravity-model-usage-v2.6.0.zip`**。
 2. 直接把 ZIP 拖進 **Antigravity 2.0** 對話框，貼上以下指令即可：
 
 ```text
-請幫我完整安裝我上傳的 VEKTOR Model Usage（v2.5.0）監控套件：
+請幫我完整安裝我上傳的 VEKTOR Model Usage（v2.6.0）監控套件：
 1. 請先完整解壓縮 ZIP，並閱讀裡面的 `plugin/skills/model-usage-setup/SKILL.md`，嚴格按裡面全部 4 個階段執行。
 2. 請在沙盒外執行安裝腳本（Mac/Linux 執行 `install.sh`，Windows 執行 `Install-Windows.bat --silent`）。
 3. 請引導我安裝並登入官方 Antigravity CLI（`agy`），讓儀表板能直連官方真實剩餘額度。

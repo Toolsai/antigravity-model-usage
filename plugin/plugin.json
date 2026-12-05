@@ -1,8 +1,8 @@
 {
   "name": "model-usage",
   "displayName": "Model Usage",
-  "version": "2.5.0",
-  "description": "VEKTOR 風格多 Agent 用量監控中心：整合 Antigravity（支援官方 agy CLI 實時同步與本機加權演算法）、OpenAI Codex（官方真實額度）、Claude Code 與 Gemini CLI，含桌面懸浮小窗、任務動態與環境診斷。",
+  "version": "2.6.0",
+  "description": "VEKTOR 風格多 Agent 用量監控中心：整合 Antigravity（支援官方 agy CLI 實時同步）、OpenAI Codex（官方真實額度）、Claude Code、Gemini CLI 與 Grok CLI，含卡片與下方分析雙向聯動、macOS 懸浮小窗、任務動態與環境診斷。",
   "logo": "assets/logo.svg",
   "suggestedPrompts": [
     "打開 Model Usage 儀表板查看所有 Agent 用量",

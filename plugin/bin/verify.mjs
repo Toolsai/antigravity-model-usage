@@ -610,10 +610,10 @@ const hasAction = results.some((r) => r.status === 'ACTION_NEEDED');
 const overall = hasFail ? 'FAIL' : hasAction ? 'ACTION_NEEDED' : 'PASS';
 
 if (jsonMode) {
-  console.log(JSON.stringify({ version: '2.5.0', overall, pluginDir, results }, null, 2));
+  console.log(JSON.stringify({ version: '2.6.0', overall, pluginDir, results }, null, 2));
 } else {
   console.log('========================================================');
-  console.log('  🩺 VEKTOR Model Usage v2.5.0 嚴格 8 點驗收報告');
+  console.log('  🩺 VEKTOR Model Usage v2.6.0 嚴格 8 點驗收報告');
   console.log('========================================================');
   for (const r of results) {
     const icon =

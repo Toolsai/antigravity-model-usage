@@ -9,8 +9,10 @@ import {
   scanCodex,
   scanClaudeCode,
   scanGeminiCli,
+  scanGrok,
 } from './scanners.mjs';
 import { getOfficialAntigravityQuota } from './agy-quota.mjs';
+import { getOfficialGrokQuota } from './grok-quota.mjs';
 
 const MAX_CONVERSATIONS_IN_RANKING = 12;
 export const DEFAULT_RANGE = '24h';
@@ -31,6 +33,7 @@ export const AGENT_META = {
   codex: { id: 'codex', name: 'OpenAI Codex', short: 'Codex', color: '#10B981' },
   claudeCode: { id: 'claudeCode', name: 'Claude Code', short: 'CC', color: '#F59E0B' },
   geminiCli: { id: 'geminiCli', name: 'Gemini CLI', short: 'G-CLI', color: '#8B5CF6' },
+  grok: { id: 'grok', name: 'Grok CLI', short: 'Grok', color: '#EC4899' },
 };
 
 export function formatModelName(rawModel) {
@@ -300,13 +303,15 @@ export async function collectUsageStats(
     rangeCutoffMs === null ? null : Math.min(rangeCutoffMs, cutoff7dMs);
   const useHourly = validRange === '5h' || validRange === '24h';
 
-  // 平行掃描四個本機 AI Agent + 官方 agy CLI 即時額度（互不阻塞，速度快）
-  const [agRes, cxRes, ccRes, gcRes, agyOfficial] = await Promise.all([
+  // 平行掃描五個本機 AI Agent + 官方 agy / grok CLI 即時額度（互不阻塞，速度快）
+  const [agRes, cxRes, ccRes, gcRes, gkRes, agyOfficial, grokOfficial] = await Promise.all([
     scanAntigravity(scanCutoffMs),
     scanCodex(scanCutoffMs),
     scanClaudeCode(scanCutoffMs),
     scanGeminiCli(scanCutoffMs),
+    scanGrok(scanCutoffMs),
     getOfficialAntigravityQuota({ force: Boolean(options?.force) }),
+    getOfficialGrokQuota({ force: Boolean(options?.force) }),
   ]);
 
   const rawByAgent = {
@@ -314,6 +319,7 @@ export async function collectUsageStats(
     codex: cxRes,
     claudeCode: ccRes,
     geminiCli: gcRes,
+    grok: gkRes,
   };
 
   // 建立各 Agent 的額度池事件（傳入 7 天內完整事件，由 buildEstimatedWindow 的固定週期演算法切出正確的當前 5h / 7d 週期）
@@ -527,6 +533,52 @@ export async function collectUsageStats(
     menuParts.push(`CC:${Math.round(cc5.remainingPercent)}%`);
   }
 
+  const grokOfficialLive = Boolean(grokOfficial?.state === 'live' && grokOfficial?.data);
+  const grokResetMs = grokOfficialLive && grokOfficial.data.resetTime
+    ? Date.parse(grokOfficial.data.resetTime)
+    : null;
+  const grokExpired = grokResetMs !== null && Number.isFinite(grokResetMs) && now >= grokResetMs;
+  const grokQuota = {
+    hasOfficial: grokOfficialLive,
+    updatedAt: grokOfficial?.updatedAt || null,
+    planType: grokOfficial?.data?.planType || null,
+    remainingPercent: grokOfficialLive
+      ? grokExpired
+        ? 100
+        : grokOfficial.data.remainingPercent
+      : null,
+    status: grokOfficialLive
+      ? statusFromPct(grokExpired ? 100 : grokOfficial.data.remainingPercent)
+      : 'ok',
+    refreshAt: grokOfficialLive && !grokExpired && grokResetMs ? new Date(grokResetMs).toISOString() : null,
+    refreshInMs: grokOfficialLive && !grokExpired && grokResetMs ? Math.max(0, grokResetMs - now) : null,
+    calls5h: gkRes.events.filter((e) => e.ts >= cutoff5hMs).length,
+    calls7d: gkRes.events.filter((e) => e.ts >= cutoff7dMs).length,
+    tokens7d: gkRes.events
+      .filter((e) => e.ts >= cutoff7dMs)
+      .reduce((acc, e) => acc + e.inputTokens + e.cacheReadTokens + e.outputTokens, 0),
+  };
+
+  if (config.enabledAgents.grok && (gkRes.installed || grokOfficialLive) && grokOfficialLive) {
+    pills.push({
+      id: 'grok',
+      agent: 'grok',
+      short: 'GK',
+      name: 'Grok CLI',
+      pct: Math.round(grokQuota.remainingPercent),
+      secondaryPct: null,
+      primaryLabel: '週',
+      secondaryLabel: null,
+      status: grokQuota.status,
+      isOfficial: true,
+      refreshInMs: grokQuota.refreshInMs,
+      refreshAt: grokQuota.refreshAt,
+      weeklyRefreshInMs: null,
+      calls5h: grokQuota.calls5h,
+    });
+    menuParts.push(`GK:${Math.round(grokQuota.remainingPercent)}%`);
+  }
+
   // 彙整各 Agent 摘要資訊（方便前端顯示各 Agent 卡片與切換篩選）
   const agents = Object.keys(AGENT_META).map((id) => {
     const res = rawByAgent[id];
@@ -543,7 +595,12 @@ export async function collectUsageStats(
     }
     return {
       ...AGENT_META[id],
-      installed: id === 'antigravity' ? agEffectiveInstalled : res.installed,
+      installed:
+        id === 'antigravity'
+          ? agEffectiveInstalled
+          : id === 'grok'
+            ? Boolean(res.installed || grokOfficial?.installed)
+            : res.installed,
       enabled: Boolean(config.enabledAgents[id]),
       calls: inRange.length,
       inputTokens: inp,
@@ -553,9 +610,12 @@ export async function collectUsageStats(
     };
   });
 
-  // 根據目前選擇的 agentFilter 彙整下方詳細分析（KPI、各模型分佈、趨勢圖、對話排行）
+  // 根據目前選擇的 agentFilter 彙整下方詳細分析（同時支援 ag-gemini / ag-claude 細分池同步）
   const validFilter =
-    agentFilter === 'all' || Object.prototype.hasOwnProperty.call(AGENT_META, agentFilter)
+    agentFilter === 'all' ||
+    agentFilter === 'ag-gemini' ||
+    agentFilter === 'ag-claude' ||
+    Object.prototype.hasOwnProperty.call(AGENT_META, agentFilter)
       ? agentFilter
       : 'all';
 
@@ -572,7 +632,12 @@ export async function collectUsageStats(
 
   for (const [agentId, res] of Object.entries(rawByAgent)) {
     if (!config.enabledAgents[agentId]) continue;
-    if (validFilter !== 'all' && validFilter !== agentId) continue;
+    const isAgSubFilter = validFilter === 'ag-gemini' || validFilter === 'ag-claude';
+    if (isAgSubFilter) {
+      if (agentId !== 'antigravity') continue;
+    } else if (validFilter !== 'all' && validFilter !== agentId) {
+      continue;
+    }
 
     for (const conv of res.conversations) {
       let convCalls = 0;
@@ -584,6 +649,13 @@ export async function collectUsageStats(
 
       for (const ev of conv.events) {
         if (rangeCutoffMs !== null && ev.ts < rangeCutoffMs) continue;
+        // 點選上方 AG·GEMINI 或 AG·CLAUDE 卡片時，下方精準只顯示該模型池的數據與對話
+        if (validFilter === 'ag-gemini' && classifyAntigravityPool(ev.model) !== 'antigravityGemini') {
+          continue;
+        }
+        if (validFilter === 'ag-claude' && classifyAntigravityPool(ev.model) !== 'antigravityClaude') {
+          continue;
+        }
         const evTot = ev.inputTokens + ev.cacheReadTokens + ev.outputTokens;
 
         totalCalls += 1;
@@ -717,7 +789,7 @@ export async function collectUsageStats(
   }
 
   return {
-    version: '2.5.0',
+    version: '2.6.0',
     range: validRange,
     agentFilter: validFilter,
     generatedAt: new Date(now).toISOString(),
@@ -736,6 +808,13 @@ export async function collectUsageStats(
         state: agyOfficial?.state || 'not_installed',
         updatedAt: agyOfficial?.updatedAt || null,
         error: agyOfficial?.error || null,
+      },
+      grokCli: {
+        installed: Boolean(grokOfficial?.installed),
+        path: grokOfficial?.path || null,
+        state: grokOfficial?.state || 'not_installed',
+        updatedAt: grokOfficial?.updatedAt || null,
+        error: grokOfficial?.error || null,
       },
     },
     config,
@@ -764,6 +843,7 @@ export async function collectUsageStats(
       antigravityClaude: agClaudeQuota,
       codex: codexQuota,
       claudeCode: claudeCodeQuota,
+      grok: grokQuota,
     },
   };
 }

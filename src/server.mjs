@@ -200,7 +200,7 @@ async function startMcpServer() {
   const server = new Server(
     {
       name: 'model-usage',
-      version: '2.5.0',
+      version: '2.6.0',
     },
     {
       capabilities: {
@@ -260,8 +260,8 @@ async function startMcpServer() {
             },
             agent: {
               type: 'string',
-              enum: ['all', 'antigravity', 'codex', 'claudeCode', 'geminiCli'],
-              description: '篩選特定 Agent 或全部（all）。',
+              enum: ['all', 'antigravity', 'ag-gemini', 'ag-claude', 'codex', 'claudeCode', 'geminiCli', 'grok'],
+              description: '篩選特定 Agent／模型池或全部（all）。',
             },
           },
         },
@@ -287,7 +287,7 @@ async function startMcpServer() {
             range: { type: 'string', enum: ['5h', '24h', '7d', '30d', 'all'] },
             agent: {
               type: 'string',
-              enum: ['all', 'antigravity', 'codex', 'claudeCode', 'geminiCli'],
+              enum: ['all', 'antigravity', 'ag-gemini', 'ag-claude', 'codex', 'claudeCode', 'geminiCli', 'grok'],
             },
             force: {
               type: 'boolean',

@@ -34,6 +34,7 @@ export const DEFAULT_CONFIG = {
     codex: true,
     claudeCode: true,
     geminiCli: true,
+    grok: true,
   },
   hud: {
     showFloatingPill: true,
@@ -145,6 +146,7 @@ export function sanitizeConfig(raw = {}) {
       codex: agentsSrc.codex !== false,
       claudeCode: agentsSrc.claudeCode !== false,
       geminiCli: agentsSrc.geminiCli !== false,
+      grok: agentsSrc.grok !== false,
     },
     hud: {
       showFloatingPill: hudSrc.showFloatingPill !== false,

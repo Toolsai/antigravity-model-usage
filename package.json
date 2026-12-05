@@ -1,6 +1,6 @@
 {
   "name": "antigravity-model-usage-plugin",
-  "version": "2.5.0",
+  "version": "2.6.0",
   "private": true,
   "type": "module",
   "description": "VEKTOR // AI Agent 用量監控中心（Antigravity + Codex + Claude Code + Gemini CLI；含 Antigravity 插件、macOS 桌面懸浮小窗與頂部 Menu Bar）",

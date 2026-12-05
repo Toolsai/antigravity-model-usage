@@ -691,3 +691,153 @@ export async function scanGeminiCli(scanCutoffMs) {
 
   return { installed, events, conversations };
 }
+
+/**
+ * 5. 掃描 Grok CLI（Grok Build）本機工作階段（~/.grok/sessions 目錄下的 updates.jsonl 與 summary.json）
+ * 同時相容 turn_completed / usage / token_usage 欄位格式並啟用逐檔快取。
+ */
+async function parseGrokUpdatesFile(file, summaryMeta) {
+  const cached = getCachedFile(file.path, file.mtimeMs, file.size);
+  if (cached) return cached;
+
+  const convId = path.basename(path.dirname(file.path));
+  let title = summaryMeta?.title || '';
+  let currentModel = summaryMeta?.model || 'grok';
+  let lastTs = 0;
+  let lastCompletedAt = 0;
+  const convEvents = [];
+
+  const rl = readline.createInterface({
+    input: fs.createReadStream(file.path, { encoding: 'utf8' }),
+    crlfDelay: Infinity,
+  });
+
+  for await (const line of rl) {
+    if (!line) continue;
+    const maybeUsage =
+      line.includes('token') || line.includes('usage') || line.includes('turn_completed');
+    const maybeTitle = !title && (line.includes('"user"') || line.includes('user_message'));
+    if (!maybeUsage && !maybeTitle) continue;
+
+    let entry;
+    try {
+      entry = JSON.parse(line);
+    } catch {
+      continue;
+    }
+
+    const rawTs = entry.timestamp || entry.created_at || entry.ts;
+    const ts =
+      typeof rawTs === 'number'
+        ? rawTs < 1e12
+          ? rawTs * 1000
+          : rawTs
+        : rawTs
+          ? Date.parse(rawTs)
+          : file.mtimeMs;
+    if (Number.isFinite(ts)) lastTs = Math.max(lastTs, ts);
+
+    if (entry.model || entry.model_id || entry.payload?.model) {
+      currentModel = String(entry.model || entry.model_id || entry.payload?.model);
+    }
+
+    if (!title && (entry.role === 'user' || entry.type === 'user_message')) {
+      const txt =
+        typeof entry.content === 'string'
+          ? entry.content
+          : typeof entry.message === 'string'
+            ? entry.message
+            : '';
+      if (txt) title = truncateTitle(txt);
+    }
+
+    const u =
+      entry.usage ||
+      entry.token_usage ||
+      entry.payload?.usage ||
+      entry.payload?.token_usage ||
+      entry.turn_completed?.usage ||
+      null;
+    if (!u || typeof u !== 'object') continue;
+
+    const rawIn = Number(u.input_tokens ?? u.prompt_tokens) || 0;
+    const cachedIn = Number(u.cached_input_tokens ?? u.cache_read_tokens ?? u.cached_tokens) || 0;
+    const nonCachedIn = Math.max(0, rawIn >= cachedIn ? rawIn - cachedIn : rawIn);
+    const outTok =
+      (Number(u.output_tokens ?? u.completion_tokens) || 0) +
+      (Number(u.reasoning_tokens) || 0);
+    if (nonCachedIn === 0 && cachedIn === 0 && outTok === 0) continue;
+
+    if (Number.isFinite(ts)) lastCompletedAt = Math.max(lastCompletedAt, ts);
+    convEvents.push({
+      agent: 'grok',
+      convId: `gk:${convId}`,
+      ts: Number.isFinite(ts) ? ts : file.mtimeMs,
+      model: currentModel,
+      inputTokens: nonCachedIn,
+      cacheReadTokens: cachedIn,
+      outputTokens: outTok,
+    });
+  }
+
+  const parsed = {
+    convId: `gk:${convId}`,
+    title: title || `Grok ${convId.slice(0, 8)}`,
+    events: convEvents,
+    lastTs: lastTs || file.mtimeMs,
+    lastCompletedAt: lastCompletedAt || file.mtimeMs,
+  };
+  setCachedFile(file.path, file.mtimeMs, file.size, parsed);
+  return parsed;
+}
+
+export async function scanGrok(scanCutoffMs) {
+  const grokRoot = process.env.GROK_HOME || path.join(HOME, '.grok');
+  const sessionsDir = path.join(grokRoot, 'sessions');
+  const installed = fs.existsSync(grokRoot);
+  const events = [];
+  const conversations = [];
+
+  if (!installed || !fs.existsSync(sessionsDir)) {
+    return { installed, events, conversations };
+  }
+
+  const now = Date.now();
+  const updateFiles = findRecentFiles(sessionsDir, 'updates.jsonl', scanCutoffMs, 5);
+
+  for (const file of updateFiles) {
+    let summaryMeta = null;
+    try {
+      const sumPath = path.join(path.dirname(file.path), 'summary.json');
+      if (fs.existsSync(sumPath)) {
+        const s = JSON.parse(fs.readFileSync(sumPath, 'utf8'));
+        summaryMeta = {
+          title: truncateTitle(s.session_summary || ''),
+          model: s.current_model_id || 'grok',
+        };
+      }
+    } catch {}
+
+    const parsed = await parseGrokUpdatesFile(file, summaryMeta);
+    const filteredEvents =
+      scanCutoffMs === null
+        ? parsed.events
+        : parsed.events.filter((e) => e.ts >= scanCutoffMs);
+    for (const ev of filteredEvents) events.push(ev);
+
+    if (filteredEvents.length > 0) {
+      const isRunning = now - file.mtimeMs < 90_000;
+      conversations.push({
+        id: parsed.convId,
+        agent: 'grok',
+        title: parsed.title,
+        events: filteredEvents,
+        taskState: isRunning ? 'running' : 'idle',
+        lastUpdatedAt: Math.max(file.mtimeMs, parsed.lastTs),
+        lastCompletedAt: isRunning ? 0 : parsed.lastCompletedAt,
+      });
+    }
+  }
+
+  return { installed, events, conversations };
+}

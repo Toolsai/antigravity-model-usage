@@ -295,6 +295,7 @@ function esc(str) {
 function statusHex(status) {
   if (status === 'danger') return '#ff5c7c';
   if (status === 'warning') return '#f7c948';
+  if (status === 'idle') return 'rgba(231, 228, 238, 0.45)';
   return '#5ef2b6';
 }
 
@@ -412,6 +413,7 @@ function buildHeroCards(data) {
 
     cards.push({
       id: 'ag-gemini',
+      filterKey: 'ag-gemini',
       code: 'AG · GEMINI',
       shortCode: 'AG·GEM',
       agentId: 'antigravity',
@@ -422,6 +424,8 @@ function buildHeroCards(data) {
       primaryLabel: noV2Logs ? 'NEED V2.0 LOGS' : g5.isOfficial ? '5H OFFICIAL' : '5H REMAINING',
       primaryPct: noV2Logs ? 0 : Math.round(g5.remainingPercent),
       noV2Logs,
+      isOfficial: Boolean(g5.isOfficial),
+      syncedAt: g5.isOfficial ? diag.agyCli?.updatedAt : null,
       secondaryLabel: g7.isOfficial ? 'WEEKLY OFFICIAL' : 'WEEKLY REMAINING',
       secondaryPct: noV2Logs ? null : Math.round(g7.remainingPercent),
       secondaryText: noV2Logs ? '--' : undefined,
@@ -448,12 +452,13 @@ function buildHeroCards(data) {
       description: noV2Logs
         ? '目前未偵測到 Antigravity 2.0 文字用量日誌（transcript.jsonl）。請點右上角「DIAG」查看完整診斷，或安裝登入 agy CLI 啟用官方直連同步。'
         : g5.isOfficial
-          ? '直接透過 Google 官方 Antigravity CLI（agy usage --json）即時同步真實 5 小時與每週剩餘百分比及精確重置倒數！按 ↻ 可立即重拉最新官方數值。'
+          ? `直接透過 Google 官方 Antigravity CLI（agy usage --json）即時同步真實 5 小時與每週剩餘百分比（同步於 ${fmtTime(diag.agyCli?.updatedAt)} · 週重置 ${fmtDuration(g7.refreshInMs)}）。`
           : 'Google Gemini 共享額度池。採用即時 API 加權演算法（輸入×1 + 快取×0.1 + 輸出×5），安裝 agy CLI 後可升級為官方實時數值。',
     });
 
     cards.push({
       id: 'ag-claude',
+      filterKey: 'ag-claude',
       code: 'AG · CLAUDE',
       shortCode: 'AG·CLD',
       agentId: 'antigravity',
@@ -464,6 +469,8 @@ function buildHeroCards(data) {
       primaryLabel: noV2Logs ? 'NEED V2.0 LOGS' : c5.isOfficial ? '5H OFFICIAL' : '5H REMAINING',
       primaryPct: noV2Logs ? 0 : Math.round(c5.remainingPercent),
       noV2Logs,
+      isOfficial: Boolean(c5.isOfficial),
+      syncedAt: c5.isOfficial ? diag.agyCli?.updatedAt : null,
       secondaryLabel: c7.isOfficial ? 'WEEKLY OFFICIAL' : 'WEEKLY REMAINING',
       secondaryPct: noV2Logs ? null : Math.round(c7.remainingPercent),
       secondaryText: noV2Logs ? '--' : undefined,
@@ -490,7 +497,7 @@ function buildHeroCards(data) {
       description: noV2Logs
         ? '目前未偵測到 Antigravity 2.0 文字用量日誌（transcript.jsonl）。請點右上角「DIAG」查看完整診斷。'
         : c5.isOfficial
-          ? '直接透過 Google 官方 Antigravity CLI（agy usage --json）即時同步 Claude / GPT 第三方模型真實額度與精確重置時間！'
+          ? `直接透過 Google 官方 Antigravity CLI（agy usage --json）即時同步 Claude / GPT 真實額度（同步於 ${fmtTime(diag.agyCli?.updatedAt)} · 週重置 ${fmtDuration(c7.refreshInMs)}）。`
           : 'Antigravity 第三方模型（Claude / GPT）獨立額度池。5 小時耗盡時會暫停使用，需等待 5 小時視窗完全重置後恢復。',
     });
   }
@@ -503,9 +510,12 @@ function buildHeroCards(data) {
     const subPct = sub ? Math.round(sub.remainingPercent) : null;
     cards.push({
       id: 'codex',
+      filterKey: 'codex',
       code: 'CODEX · PRO',
       shortCode: 'CODEX',
       agentId: 'codex',
+      isOfficial: Boolean(cx.hasOfficial),
+      syncedAt: cx.updatedAt || null,
       agentLabel: `OPENAI CODEX // ${(cx.planType || 'LOCAL').toUpperCase()}`,
       theme: 'mint',
       primaryLabel: main?.windowMinutes >= 1440 ? 'WEEKLY OFFICIAL' : '5H OFFICIAL',
@@ -529,46 +539,55 @@ function buildHeroCards(data) {
   if (enabled.claudeCode && agentsById.claudeCode?.installed) {
     const cc5 = q.claudeCode.window5h;
     const cc7 = q.claudeCode.window7d;
+    // 近 7 天無任何呼叫且未校準時顯示 IDLE，不再用亮綠色 100% 誤導為官方滿格
+    const ccIdle = cc7.calls === 0 && !cc5.isCalibrated && !cc5.isOfficial;
     cards.push({
       id: 'claude-code',
+      filterKey: 'claudeCode',
       code: 'CLAUDE · CD',
       shortCode: 'CC·CLI',
       agentId: 'claudeCode',
       agentLabel: 'CLAUDE CODE // LOCAL CLI',
       theme: 'amber',
-      primaryLabel: '5H REMAINING',
-      primaryPct: Math.round(cc5.remainingPercent),
-      secondaryLabel: 'WEEKLY REMAINING',
-      secondaryPct: Math.round(cc7.remainingPercent),
-      status: cc5.status,
-      badge: cc5.isCalibrated ? 'CALIBRATED' : 'WEIGHTED',
-      resetPrimary: fmtDuration(cc5.refreshInMs),
-      resetSecondary: fmtDuration(cc7.refreshInMs),
+      primaryLabel: ccIdle ? 'NO 7D ACTIVITY' : '5H REMAINING',
+      primaryPct: ccIdle ? 0 : Math.round(cc5.remainingPercent),
+      ringText: ccIdle ? 'IDLE' : null,
+      secondaryLabel: ccIdle ? 'RECENT CALLS' : 'WEEKLY REMAINING',
+      secondaryPct: ccIdle ? null : Math.round(cc7.remainingPercent),
+      secondaryText: ccIdle ? '0 CALLS' : undefined,
+      status: ccIdle ? 'idle' : cc5.status,
+      badge: ccIdle ? 'IDLE' : cc5.isCalibrated ? 'CALIBRATED' : 'WEIGHTED',
+      resetPrimary: ccIdle ? '--' : fmtDuration(cc5.refreshInMs),
+      resetSecondary: ccIdle ? '--' : fmtDuration(cc7.refreshInMs),
       calls5h: cc5.calls,
       calls7d: cc7.calls,
-      usedText: `${fmtNum(cc5.usedUnits)} / ${cc5.limitM}M`,
+      usedText: ccIdle ? '近 7 天未使用' : `${fmtNum(cc5.usedUnits)} / ${cc5.limitM}M`,
       rawTokens5h: cc5.totalTokens,
       description:
-        '掃描 ~/.claude/projects 對話紀錄統計 Claude Code CLI 消耗，支援在「CALIBRATE」中一鍵對齊官方百分比。',
+        '掃描 ~/.claude/projects 本機對話紀錄統計 Claude Code CLI 消耗（官方未寫入剩餘 %，使用時會即時統計 Token 並支援 CALIBRATE 對齊）。',
     });
   }
 
   if (enabled.geminiCli && agentsById.geminiCli?.installed) {
     const gc = agentsById.geminiCli;
+    const gcIdle = gc.calls === 0;
+    // Gemini CLI 官方無剩餘百分比介面，圓環直接顯示真實 Token 數或 IDLE，不再誤導顯示 100%
     cards.push({
       id: 'gemini-cli',
+      filterKey: 'geminiCli',
       code: 'GEMINI · CLI',
       shortCode: 'G·CLI',
       agentId: 'geminiCli',
       agentLabel: 'GEMINI CLI // TERMINAL',
       theme: 'violet',
-      primaryLabel: 'ACTIVE STATUS',
-      primaryPct: 100,
+      primaryLabel: gcIdle ? 'NO RECENT LOGS' : 'TOKENS USED',
+      primaryPct: gcIdle ? 0 : 100,
+      ringText: gcIdle ? 'IDLE' : fmtNum(gc.totalTokens),
       secondaryLabel: 'RANGE TOKENS',
       secondaryPct: null,
       secondaryText: fmtNum(gc.totalTokens),
-      status: 'ok',
-      badge: 'TOKEN LOG',
+      status: gcIdle ? 'idle' : 'ok',
+      badge: gcIdle ? 'IDLE LOG' : 'TOKEN LOG',
       resetPrimary: `${gc.calls} CALLS`,
       resetSecondary: '--',
       calls5h: gc.calls,
@@ -576,7 +595,46 @@ function buildHeroCards(data) {
       usedText: `${fmtNum(gc.totalTokens)} TOKENS`,
       rawTokens5h: gc.totalTokens,
       description:
-        '掃描 ~/.gemini/tmp 本機終端機工作階段，追蹤 Gemini CLI 的輸入、快取與思考輸出 Token 統計。',
+        '掃描 ~/.gemini/tmp 本機終端機工作階段統計真實 Token 消耗（Gemini CLI 本身無官方剩餘 % 欄位，僅作實測用量紀錄）。',
+    });
+  }
+
+  if (enabled.grok && agentsById.grok?.installed) {
+    const gk = agentsById.grok;
+    const gq = q.grok || {};
+    const gkOfficial = Boolean(gq.hasOfficial && gq.remainingPercent !== null);
+    const gkIdle = !gkOfficial && gk.calls === 0;
+    cards.push({
+      id: 'grok',
+      filterKey: 'grok',
+      code: 'GROK · CLI',
+      shortCode: 'GROK',
+      agentId: 'grok',
+      isOfficial: gkOfficial,
+      syncedAt: gq.updatedAt || null,
+      agentLabel: gkOfficial ? 'GROK BUILD // OFFICIAL' : 'GROK BUILD // LOCAL CLI',
+      theme: 'magenta',
+      primaryLabel: gkOfficial ? 'PLAN OFFICIAL' : gkIdle ? 'NO RECENT LOGS' : 'TOKENS USED',
+      primaryPct: gkOfficial ? Math.round(gq.remainingPercent) : gkIdle ? 0 : 100,
+      ringText: gkOfficial ? null : gkIdle ? 'IDLE' : fmtNum(gk.totalTokens),
+      secondaryLabel: gkOfficial ? '7D TOKENS' : 'RANGE TOKENS',
+      secondaryPct: null,
+      secondaryText: fmtNum(gkOfficial ? gq.tokens7d : gk.totalTokens),
+      status: gkOfficial ? gq.status : gkIdle ? 'idle' : 'ok',
+      badge: gkOfficial ? 'OFFICIAL LIVE' : gkIdle ? 'IDLE LOG' : 'CLI LOG',
+      resetPrimary: gkOfficial ? fmtDuration(gq.refreshInMs) : `${gk.calls} CALLS`,
+      resetSecondary: '--',
+      calls5h: gq.calls5h || 0,
+      calls7d: gq.calls7d || 0,
+      usedText: gkOfficial
+        ? `7D ${fmtNum(gq.tokens7d)} TOKENS`
+        : gkIdle
+          ? '尚無本地 turn 紀錄（可在 grok 內執行 /usage）'
+          : `${fmtNum(gk.totalTokens)} TOKENS`,
+      rawTokens5h: gk.totalTokens,
+      description: gkOfficial
+        ? '直接透過 Grok CLI（grok usage --json）即時同步官方方案額度與重置倒數！'
+        : '掃描 ~/.grok/sessions 本機工作階段紀錄並偵測 grok usage --json；當 Grok CLI 開放命令列方案額度回傳時會自動升級為 OFFICIAL LIVE。',
     });
   }
 
@@ -602,13 +660,19 @@ function renderVektorLogo() {
   `;
 }
 
-// 繪製圓環電量儀表（帶霓虹發光邊緣；缺少 2.0 日誌時改顯示 -- 避免誤導）
-function renderCardRing(pct, status, size = 84, noV2Logs = false) {
-  const safe = noV2Logs ? 0 : Math.max(0, Math.min(100, Number(pct) || 0));
+// 繪製圓環電量儀表（支援自訂文字如 IDLE / Token 數，避免無官方百分比的 CLI 誤顯示 100%）
+function renderCardRing(pct, status, size = 84, noV2Logs = false, ringText = null) {
+  const isCustomText = Boolean(ringText);
+  const safe = noV2Logs || status === 'idle' ? 0 : Math.max(0, Math.min(100, Number(pct) || 0));
   const r = 34;
   const c = 2 * Math.PI * r;
   const off = c * (1 - safe / 100);
   const col = statusHex(status);
+  const innerHtml = noV2Logs
+    ? '--'
+    : isCustomText
+      ? `<span style="font-size:${size >= 120 ? 22 : 14}px;letter-spacing:0.06em">${esc(ringText)}</span>`
+      : `${safe}<span>%</span>`;
   return `
     <div class="poster-ring-wrap">
       <svg viewBox="0 0 84 84" width="${size}" height="${size}">
@@ -619,7 +683,7 @@ function renderCardRing(pct, status, size = 84, noV2Logs = false) {
             : ''
         }
       </svg>
-      <div class="poster-ring-num" style="color:${col}">${noV2Logs ? '--' : `${safe}<span>%</span>`}</div>
+      <div class="poster-ring-num" style="color:${col}">${innerHtml}</div>
     </div>
   `;
 }
@@ -665,7 +729,7 @@ function renderHeroStage(data, cards) {
               <span class="poster-dot" style="background:${statusHex(card.status)}"></span>
             </div>
             <div class="poster-center">
-              ${renderCardRing(card.primaryPct, card.status, 86, card.noV2Logs)}
+              ${renderCardRing(card.primaryPct, card.status, 86, card.noV2Logs, card.ringText)}
               <div class="poster-metric-lbl">${esc(card.primaryLabel)}</div>
             </div>
             <div class="poster-foot">
@@ -707,7 +771,7 @@ function renderHeroStage(data, cards) {
           <div class="hero-title" id="hero-title">${esc(active.code)}</div>
         </div>
         <div class="readout-right">
-          <div class="rule-hint"><span>CLICK CARD FOR DETAILS</span><span>← →</span></div>
+          <div class="rule-hint"><span>CLICK TO SYNC · CLICK AGAIN FOR DETAILS</span><span>← →</span></div>
           <div class="v-rule"><span class="v-tick" style="left:${tickPct.toFixed(1)}%"></span></div>
         </div>
       </div>
@@ -721,7 +785,13 @@ function renderDetailOverlay(data, cards) {
   const card = cards.find((c) => c.id === detailCardId);
   if (!card) return '';
   const idx = cards.indexOf(card) + 1;
-  const agentModels = (data.models || []).filter((m) => m.agent === card.agentId);
+  // 精準區分 Antigravity 的 Gemini 池與 Claude/GPT 池，避免 AG·GEMINI 詳情混入 Claude 模型
+  const agentModels = (data.models || []).filter((m) => {
+    if (m.agent !== card.agentId) return false;
+    if (card.id === 'ag-gemini') return m.id.toLowerCase().includes('gemini');
+    if (card.id === 'ag-claude') return !m.id.toLowerCase().includes('gemini');
+    return true;
+  });
 
   return `
     <div class="detail-overlay open" id="detail-overlay">
@@ -730,12 +800,12 @@ function renderDetailOverlay(data, cards) {
         <div class="overlay-visual theme-${card.theme}">
           <div class="overlay-poster">
             <div class="poster-scanlines"></div>
-            <div class="overlay-big-ring">${renderCardRing(card.primaryPct, card.status, 140, card.noV2Logs)}</div>
+            <div class="overlay-big-ring">${renderCardRing(card.primaryPct, card.status, 140, card.noV2Logs, card.ringText)}</div>
             <div class="overlay-stat-pills">
-              <div><span>${esc(card.primaryLabel)}</span><strong>${card.noV2Logs ? '--' : `${card.primaryPct}%`}</strong></div>
+              <div><span>${esc(card.primaryLabel)}</span><strong>${card.noV2Logs ? '--' : card.ringText ? esc(card.ringText) : `${card.primaryPct}%`}</strong></div>
               <div><span>${esc(card.secondaryLabel)}</span><strong>${esc(card.secondaryText ?? `${card.secondaryPct}%`)}</strong></div>
               <div><span>NEXT RESET</span><strong>${esc(card.resetPrimary)}</strong></div>
-              <div><span>USAGE</span><strong>${esc(card.usedText)}</strong></div>
+              <div><span>${card.syncedAt ? 'OFFICIAL SYNC' : 'USAGE'}</span><strong>${esc(card.syncedAt ? fmtTime(card.syncedAt) : card.usedText)}</strong></div>
             </div>
             ${renderBlockRevealMask(99)}
           </div>
@@ -828,6 +898,7 @@ function renderDrawer(data) {
   if (drawerMode === 'diag') {
     const d = data.diagnostics || {};
     const agy = d.agyCli || {};
+    const grokDiag = d.grokCli || {};
     const dirsText = (d.brainDirs || []).length > 0 ? d.brainDirs.join(', ') : '未找到 ~/.gemini/*/brain';
     const agyBadge =
       agy.state === 'live'
@@ -845,9 +916,22 @@ function renderDrawer(data) {
           : agy.error
             ? agy.error
             : '可執行 curl -fsSL https://antigravity.google/cli/install.sh | bash 安裝 agy 啟用官方直連';
+    const grokBadge =
+      grokDiag.state === 'live'
+        ? 'OFFICIAL LIVE'
+        : grokDiag.installed
+          ? 'LOCAL LOG'
+          : 'NOT INSTALLED';
+    const grokSub =
+      grokDiag.state === 'live'
+        ? `已直連 Grok 官方額度（${grokDiag.path} · 同步於 ${fmtTime(grokDiag.updatedAt)}）`
+        : grokDiag.installed
+          ? `${grokDiag.path} · 掃描 ~/.grok/sessions（方案查詢：${grokDiag.error || '需在 grok 內執行 /usage'}）`
+          : '未偵測到 Grok CLI';
     const reportLines = [
-      `VEKTOR Model Usage v${data.version || '2.4.0'} 診斷報告`,
+      `VEKTOR Model Usage v${data.version || '2.6.0'} 診斷報告`,
       `Antigravity CLI (agy): ${agy.state || 'not_installed'} (${agy.path || '未安裝'})`,
+      `Grok CLI (grok): ${grokDiag.state || 'not_installed'} (${grokDiag.path || '未安裝'})`,
       `Node.js: ${d.nodeVersion || '--'} (${d.nodeExecPath || '--'})`,
       `Antigravity Brain 路徑: ${dirsText}`,
       `對話資料夾數: ${d.brainFolderCount ?? 0} / 2.0 日誌檔 (transcript.jsonl): ${d.transcriptCount ?? 0}`,
@@ -861,6 +945,10 @@ function renderDrawer(data) {
           <div class="v-agent-row">
             <div><div class="v-agent-name">Antigravity CLI 官方即時同步（agy usage）</div><div class="v-agent-sub">${esc(agySub)}</div></div>
             <span class="poster-badge ${agy.state === 'live' ? 'is-official' : ''}">${esc(agyBadge)}</span>
+          </div>
+          <div class="v-agent-row">
+            <div><div class="v-agent-name">Grok CLI（grok usage / ~/.grok/sessions）</div><div class="v-agent-sub">${esc(grokSub)}</div></div>
+            <span class="poster-badge ${grokDiag.state === 'live' ? 'is-official' : ''}">${esc(grokBadge)}</span>
           </div>
           <div class="v-agent-row">
             <div><div class="v-agent-name">Antigravity 2.0 用量日誌（transcript.jsonl）</div><div class="v-agent-sub">掃描路徑：${esc(dirsText)}（共 ${d.brainFolderCount ?? 0} 個對話夾）</div></div>
@@ -1123,10 +1211,19 @@ function render() {
         <div class="v-deck-bar">
           <div class="v-pills">
             ${agentTabs
-              .map(
-                (a) =>
-                  `<button type="button" class="v-pill-btn ${a.id === currentAgent ? 'active' : ''}" data-agent="${esc(a.id)}">${esc(a.name)}</button>`
-              )
+              .map((a) => {
+                const isActive =
+                  a.id === currentAgent ||
+                  (a.id === 'antigravity' &&
+                    (currentAgent === 'ag-gemini' || currentAgent === 'ag-claude'));
+                const label =
+                  a.id === 'antigravity' && currentAgent === 'ag-gemini'
+                    ? 'Antigravity · Gemini'
+                    : a.id === 'antigravity' && currentAgent === 'ag-claude'
+                      ? 'Antigravity · Claude/GPT'
+                      : a.name;
+                return `<button type="button" class="v-pill-btn ${isActive ? 'active' : ''}" data-agent="${esc(a.id)}">${esc(label)}</button>`;
+              })
               .join('')}
           </div>
           <div class="v-pills">
@@ -1186,14 +1283,27 @@ function render() {
   bindEvents(root, cards);
 }
 
-function focusCard(nextIdx, cards) {
+function focusCard(nextIdx, cards, { syncFilter = true } = {}) {
   if (!cards.length) return;
   const wrapped = ((nextIdx % cards.length) + cards.length) % cards.length;
-  if (wrapped === activeCardIdx) return;
+  const targetCard = cards[wrapped];
+  const nextFilter = targetCard?.filterKey || targetCard?.agentId || 'all';
+  const changedCard = wrapped !== activeCardIdx;
+  const changedFilter = syncFilter && nextFilter !== currentAgent;
+
+  if (!changedCard && !changedFilter) return;
   activeCardIdx = wrapped;
+  if (syncFilter) {
+    currentAgent = nextFilter;
+  }
   playBlip(1400, 0.04);
   render();
-  triggerTitleScramble(cards[activeCardIdx].code);
+  if (changedCard) {
+    triggerTitleScramble(targetCard.code);
+  }
+  if (changedFilter) {
+    fetchLatest();
+  }
 }
 
 function bindEvents(root, cards) {
@@ -1246,13 +1356,15 @@ function bindEvents(root, cards) {
     });
   }
 
-  // 海報卡互動：滑鼠移到非中央卡切換焦點並觸發亂碼標題；點擊開啟 VEKTOR 裁切詳情疊層
+  // 海報卡雙向連動：點擊任一卡片立刻同步切換焦點＋同步篩選下方分析數據；再點一次已同步的焦點卡才開啟詳情疊層
   root.querySelectorAll('.poster-slot').forEach((slot) => {
     slot.addEventListener('click', () => {
       const idx = Number(slot.getAttribute('data-card-idx'));
       const id = slot.getAttribute('data-card-id');
-      if (idx !== activeCardIdx && viewMode === 'strip') {
-        focusCard(idx, cards);
+      const card = cards[idx];
+      const targetFilter = card?.filterKey || card?.agentId || 'all';
+      if (idx !== activeCardIdx || currentAgent !== targetFilter) {
+        focusCard(idx, cards, { syncFilter: true });
       } else {
         detailCardId = id;
         playBlip(440, 0.06);
@@ -1316,7 +1428,7 @@ function bindEvents(root, cards) {
       const card = cards.find((c) => c.id === detailCardId);
       detailCardId = null;
       if (card) {
-        currentAgent = card.agentId;
+        currentAgent = card.filterKey || card.agentId;
         fetchLatest();
       } else {
         render();
@@ -1341,6 +1453,11 @@ function bindEvents(root, cards) {
       const next = b.getAttribute('data-agent');
       if (next && next !== currentAgent) {
         currentAgent = next;
+        // 反向同步：點下方 Agent 頁籤時，上方海報帶焦點也自動移至對應卡片
+        if (next !== 'all') {
+          const matchIdx = cards.findIndex((c) => c.filterKey === next || c.agentId === next);
+          if (matchIdx !== -1) activeCardIdx = matchIdx;
+        }
         playBlip(880, 0.035);
         fetchLatest();
       }
@@ -1622,16 +1739,22 @@ window.addEventListener('keydown', (e) => {
   if (e.key === 'ArrowLeft') focusCard(activeCardIdx - 1, cards);
 });
 
+let fetchSeq = 0;
+
 async function fetchLatest(force = false) {
-  if (isLoading) return;
+  // 用序號鎖避免快速連點兩張卡片時，先送出的舊回應覆蓋掉後點的新篩選結果
+  const mySeq = ++fetchSeq;
+  const reqRange = currentRange;
+  const reqAgent = currentAgent;
   isLoading = true;
   render();
   try {
     const next = await callBackend('stats', {
-      range: currentRange,
-      agent: currentAgent,
+      range: reqRange,
+      agent: reqAgent,
       force,
     });
+    if (mySeq !== fetchSeq) return;
     if (next) {
       currentData = next;
       currentRange = next.range || currentRange;
@@ -1640,8 +1763,10 @@ async function fetchLatest(force = false) {
   } catch (err) {
     console.error('Refresh error:', err);
   } finally {
-    isLoading = false;
-    render();
+    if (mySeq === fetchSeq) {
+      isLoading = false;
+      render();
+    }
   }
 }
 
@@ -1665,7 +1790,7 @@ if (isHttpMode) {
   await fetchLatest();
   setupAutoRefresh();
 } else {
-  mcpApp = new App({ name: 'Model Usage', version: '2.5.0' }, {});
+  mcpApp = new App({ name: 'Model Usage', version: '2.6.0' }, {});
   mcpApp.ontoolinput = ({ arguments: args }) => {
     if (args?.range) currentRange = args.range;
     if (args?.agent) currentAgent = args.agent;
