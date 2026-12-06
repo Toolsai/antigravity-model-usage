@@ -66,14 +66,15 @@ function classifyAntigravityPool(rawModel) {
 }
 
 function computeEventUnits(ev, countMode) {
+  const freshIn = (ev.inputTokens || 0) + (ev.cacheWriteTokens || 0);
   if (countMode === 'total') {
-    return ev.inputTokens + ev.cacheReadTokens + ev.outputTokens;
+    return freshIn + ev.cacheReadTokens + ev.outputTokens;
   }
   if (countMode === 'non_cache') {
-    return ev.inputTokens + ev.outputTokens;
+    return freshIn + ev.outputTokens;
   }
   return (
-    ev.inputTokens * TOKEN_WEIGHTS.input +
+    freshIn * TOKEN_WEIGHTS.input +
     ev.cacheReadTokens * TOKEN_WEIGHTS.cacheRead +
     ev.outputTokens * TOKEN_WEIGHTS.output
   );
@@ -147,7 +148,7 @@ function buildEstimatedWindow(allEvents, windowMs, limitM, anchor, countMode, no
 
   for (const ev of events) {
     calls += 1;
-    inputTokens += ev.inputTokens;
+    inputTokens += ev.inputTokens + (ev.cacheWriteTokens || 0);
     cacheReadTokens += ev.cacheReadTokens;
     outputTokens += ev.outputTokens;
     weightedUnits += computeEventUnits(ev, 'weighted');
@@ -445,7 +446,7 @@ export async function collectUsageStats(
     calls7d: cxRes.events.filter((e) => e.ts >= cutoff7dMs).length,
     tokens7d: cxRes.events
       .filter((e) => e.ts >= cutoff7dMs)
-      .reduce((acc, e) => acc + e.inputTokens + e.cacheReadTokens + e.outputTokens, 0),
+      .reduce((acc, e) => acc + e.inputTokens + (e.cacheWriteTokens || 0) + e.cacheReadTokens + e.outputTokens, 0),
   };
 
   // 建立簡約懸浮膠囊（pills）與頂部 Menu Bar 顯示項目（只列出「已偵測到且使用者有開啟」的 Agent）
@@ -608,10 +609,11 @@ export async function collectUsageStats(
     let outputCostUsd = 0;
     let cacheSavedUsd = 0;
     for (const e of inRange) {
-      inp += e.inputTokens;
+      const cw = e.cacheWriteTokens || 0;
+      inp += e.inputTokens + cw;
       cac += e.cacheReadTokens;
       out += e.outputTokens;
-      const c = calculateTokenCost(e.model, e.inputTokens, e.cacheReadTokens, e.outputTokens, id);
+      const c = calculateTokenCost(e.model, e.inputTokens, e.cacheReadTokens, e.outputTokens, id, cw);
       costUsd += c.totalCostUsd;
       inputCostUsd += c.inputCostUsd;
       cacheCostUsd += c.cacheCostUsd;
@@ -680,12 +682,13 @@ export async function collectUsageStats(
       }
       const p = platformAcc[pKey];
       if (!p) continue;
-      const c = calculateTokenCost(ev.model, ev.inputTokens, ev.cacheReadTokens, ev.outputTokens, agentId);
+      const cw = ev.cacheWriteTokens || 0;
+      const c = calculateTokenCost(ev.model, ev.inputTokens, ev.cacheReadTokens, ev.outputTokens, agentId, cw);
       p.calls += 1;
-      p.inputTokens += ev.inputTokens;
+      p.inputTokens += ev.inputTokens + cw;
       p.cacheReadTokens += ev.cacheReadTokens;
       p.outputTokens += ev.outputTokens;
-      p.totalTokens += ev.inputTokens + ev.cacheReadTokens + ev.outputTokens;
+      p.totalTokens += ev.inputTokens + cw + ev.cacheReadTokens + ev.outputTokens;
       p.costUsd += c.totalCostUsd;
       p.inputCostUsd += c.inputCostUsd;
       p.cacheCostUsd += c.cacheCostUsd;
@@ -758,17 +761,20 @@ export async function collectUsageStats(
         if (validFilter === 'ag-claude' && classifyAntigravityPool(ev.model) !== 'antigravityClaude') {
           continue;
         }
-        const evTot = ev.inputTokens + ev.cacheReadTokens + ev.outputTokens;
+        const cw = ev.cacheWriteTokens || 0;
+        const evFreshIn = ev.inputTokens + cw;
+        const evTot = evFreshIn + ev.cacheReadTokens + ev.outputTokens;
         const evCost = calculateTokenCost(
           ev.model,
           ev.inputTokens,
           ev.cacheReadTokens,
           ev.outputTokens,
-          agentId
+          agentId,
+          cw
         );
 
         totalCalls += 1;
-        inputTokens += ev.inputTokens;
+        inputTokens += evFreshIn;
         cacheReadTokens += ev.cacheReadTokens;
         outputTokens += ev.outputTokens;
         totalTokens += evTot;
@@ -780,7 +786,7 @@ export async function collectUsageStats(
         withoutCacheCostUsd += evCost.withoutCacheCostUsd;
 
         convCalls += 1;
-        convInp += ev.inputTokens;
+        convInp += evFreshIn;
         convCac += ev.cacheReadTokens;
         convOut += ev.outputTokens;
         convCostUsd += evCost.totalCostUsd;
@@ -810,7 +816,7 @@ export async function collectUsageStats(
         }
         const m = modelMap.get(mKey);
         m.calls += 1;
-        m.inputTokens += ev.inputTokens;
+        m.inputTokens += evFreshIn;
         m.cacheReadTokens += ev.cacheReadTokens;
         m.outputTokens += ev.outputTokens;
         m.totalTokens += evTot;
@@ -959,7 +965,7 @@ export async function collectUsageStats(
   }
 
   return {
-    version: '2.7.1',
+    version: '2.7.2',
     range: validRange,
     agentFilter: validFilter,
     generatedAt: new Date(now).toISOString(),

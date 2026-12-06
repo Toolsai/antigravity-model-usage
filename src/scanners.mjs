@@ -21,7 +21,7 @@ const CODEX_MAX_LINE_BYTES = 512 * 1024;
 const TITLE_MAX_LENGTH = 52;
 const HOME = os.homedir();
 const DISK_CACHE_PATH = path.join(HOME, '.gemini', 'config', 'model-usage-scan-cache.json');
-const DISK_CACHE_VERSION = 3;
+const DISK_CACHE_VERSION = 4;
 const MAX_DISK_CACHE_ENTRIES = 600;
 const MAX_DISK_CACHE_EVENTS = 45_000;
 
@@ -717,23 +717,26 @@ async function parseCodexFile(file, neededCutoffMs = null) {
       }
     }
 
-    // 跳轉模式下僅保留涵蓋時間之後的事件，避免 2MB 緩衝帶引入過早且未覆蓋完整的片段
-    if (coveredFromMs > 0 && evTs < coveredFromMs) return;
-
     const info = entry.payload?.info;
     const lastUsage = info?.last_token_usage;
     const totalUsage = info?.total_token_usage;
     if (!lastUsage) return;
 
+    // 必須先執行 runningTotal 去重，再過濾 coveredFromMs 邊界：
+    // 否則若某筆重複的 token_count 剛好橫跨 cutoffMs 毫秒邊界，會漏掉與前一秒相同總數的去重！
     const runningTotal = Number(totalUsage?.total_tokens);
     if (Number.isFinite(runningTotal) && runningTotal === prevTotalTokens) return;
     if (Number.isFinite(runningTotal)) prevTotalTokens = runningTotal;
 
+    // 跳轉模式下僅保留涵蓋時間之後的事件，避免 2MB 緩衝帶引入過早且未覆蓋完整的片段
+    if (coveredFromMs > 0 && evTs < coveredFromMs) return;
+
     const rawInput = Number(lastUsage.input_tokens) || 0;
     const cachedInput = Number(lastUsage.cached_input_tokens) || 0;
-    const nonCachedInput = Math.max(0, rawInput - cachedInput);
+    const cacheWriteTokens = Number(lastUsage.cache_write_input_tokens) || 0;
+    const nonCachedInput = Math.max(0, rawInput - cachedInput - cacheWriteTokens);
     const outputTokens = Number(lastUsage.output_tokens) || 0;
-    if (nonCachedInput === 0 && cachedInput === 0 && outputTokens === 0) return;
+    if (nonCachedInput === 0 && cacheWriteTokens === 0 && cachedInput === 0 && outputTokens === 0) return;
 
     convEvents.push({
       agent: 'codex',
@@ -741,6 +744,7 @@ async function parseCodexFile(file, neededCutoffMs = null) {
       ts: evTs,
       model: currentModel,
       inputTokens: nonCachedInput,
+      cacheWriteTokens,
       cacheReadTokens: cachedInput,
       outputTokens,
     });
@@ -838,7 +842,10 @@ async function parseClaudeFile(file) {
   if (cached) return cached;
 
   let title = '';
-  const seenMsgIds = new Set();
+  // 為什麼用 Map 保留同一個 message.id 的「最終（outputTokens 最大）版本」而不是留第一筆？
+  // 因為新版 Claude Code 串流寫入時，同一個 message.id 的首筆 chunk 可能只有 output_tokens: 1～4，
+  // 必須保留最末筆完整統計，才不會嚴重低估 Claude Code 的輸出費用！
+  const msgEventMap = new Map();
   const convEvents = [];
   const convId = path.basename(file.path, '.jsonl');
   const projectSlug = path.basename(path.dirname(file.path));
@@ -875,30 +882,41 @@ async function parseClaudeFile(file) {
     const usage = entry.message?.usage;
     if (!usage) continue;
 
-    const msgId = entry.message?.id;
-    if (msgId) {
-      if (seenMsgIds.has(msgId)) continue;
-      seenMsgIds.add(msgId);
-    }
-
     const ts = entry.timestamp ? Date.parse(entry.timestamp) : NaN;
     if (Number.isNaN(ts)) continue;
 
-    const inputTokens =
-      (Number(usage.input_tokens) || 0) + (Number(usage.cache_creation_input_tokens) || 0);
+    // 獨立保留 cacheWriteTokens（cache_creation_input_tokens），供計價引擎按 Anthropic 官方 1.25× 費率精準計費
+    const inputTokens = Number(usage.input_tokens) || 0;
+    const cacheWriteTokens = Number(usage.cache_creation_input_tokens) || 0;
     const cacheReadTokens = Number(usage.cache_read_input_tokens) || 0;
     const outputTokens = Number(usage.output_tokens) || 0;
-    if (inputTokens === 0 && cacheReadTokens === 0 && outputTokens === 0) continue;
+    if (inputTokens === 0 && cacheWriteTokens === 0 && cacheReadTokens === 0 && outputTokens === 0) continue;
 
-    convEvents.push({
+    const ev = {
       agent: 'claudeCode',
       convId: `cc:${convId}`,
       ts,
       model: entry.message?.model || 'claude',
       inputTokens,
+      cacheWriteTokens,
       cacheReadTokens,
       outputTokens,
-    });
+    };
+
+    const msgId = entry.message?.id;
+    if (msgId) {
+      const prevIdx = msgEventMap.get(msgId);
+      if (prevIdx !== undefined) {
+        const prev = convEvents[prevIdx];
+        // 以較大的總輸出（或較晚時間戳）覆蓋舊串流片段
+        if (ev.outputTokens >= prev.outputTokens) {
+          convEvents[prevIdx] = ev;
+        }
+        continue;
+      }
+      msgEventMap.set(msgId, convEvents.length);
+    }
+    convEvents.push(ev);
   }
 
   const parsed = {
@@ -1025,7 +1043,8 @@ export async function scanGeminiCli(scanCutoffMs) {
         if (Number.isNaN(ts)) continue;
         const rawInput = Number(msg.tokens.input) || 0;
         const cached = Number(msg.tokens.cached) || 0;
-        const inputTokens = Math.max(0, rawInput - cached);
+        const toolTok = Number(msg.tokens.tool) || 0;
+        const inputTokens = Math.max(0, rawInput - cached) + toolTok;
         const outputTokens = (Number(msg.tokens.output) || 0) + (Number(msg.tokens.thoughts) || 0);
         if (inputTokens === 0 && cached === 0 && outputTokens === 0) continue;
         convEvents.push({

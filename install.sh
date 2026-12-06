@@ -1,5 +1,5 @@
 #!/bin/sh
-# VEKTOR // AI Agent 用量監控中心 (v2.7.1) 一鍵安裝與 8 點驗收腳本（macOS / Linux）
+# VEKTOR // AI Agent 用量監控中心 (v2.7.2) 一鍵安裝與 8 點驗收腳本（macOS / Linux）
 # 關鍵強化：
 #   1. 將本機實測通過的 Node.js 絕對路徑直接寫入 mcp_config.json（解決新電腦 Antigravity 找不到 node 的問題）
 #   2. 同步安裝內建安裝／修復 Skill（skills/model-usage-setup/SKILL.md）與 8 點自動化驗收腳本（bin/verify.mjs）
@@ -24,7 +24,7 @@ for arg in "$@"; do
 done
 
 echo "========================================================"
-echo "  VEKTOR // AI Agent 用量監控中心 安裝程式 (v2.7.1)"
+echo "  VEKTOR // AI Agent 用量監控中心 安裝程式 (v2.7.2)"
 echo "========================================================"
 echo ""
 

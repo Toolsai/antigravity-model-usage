@@ -278,61 +278,77 @@ const GENERIC_FALLBACK_RATE = {
 
 /**
  * 根據原始模型 ID 與所屬 Agent，查出最吻合的公開 API 單價物件。
+ * 特別說明：Anthropic Claude 官方 API 對「快取寫入（cache_creation_input_tokens）」
+ * 收取基本 Input 單價的 1.25 倍（5 分鐘快取），因此對 Claude 模型自動加上 cacheWrite = input * 1.25。
  */
 export function resolveModelPricing(rawModel, agentId = '') {
   const norm = String(rawModel || '').toLowerCase().trim();
+  const withCacheWrite = (r) => {
+    const isClaude = norm.includes('claude') || agentId === 'claudeCode' || r.tierId.startsWith('claude');
+    const cacheWrite = r.cacheWrite ?? (isClaude ? Math.round(r.input * 1.25 * 1000) / 1000 : r.input);
+    return { ...r, cacheWrite };
+  };
   for (const rule of MODEL_PRICING_RULES) {
     if (rule.match(norm)) {
-      return {
+      return withCacheWrite({
         tierId: rule.id,
         tierLabel: rule.label,
         input: rule.input,
         cacheRead: rule.cacheRead,
         output: rule.output,
         estimated: Boolean(rule.estimated),
-      };
+      });
     }
   }
   // 若模型名稱為 unknown 或簡寫，依 Agent 所屬平台套用預設家族費率
   if (agentId === 'grok') {
-    return { tierId: 'grok-4', tierLabel: 'Grok 4.5 / 4.x', input: 2.0, cacheRead: 0.5, output: 6.0, estimated: true };
+    return withCacheWrite({ tierId: 'grok-4', tierLabel: 'Grok 4.5 / 4.x', input: 2.0, cacheRead: 0.5, output: 6.0, estimated: true });
   }
   if (agentId === 'claudeCode') {
-    return { tierId: 'claude-sonnet', tierLabel: 'Claude Sonnet 估算', input: 3.0, cacheRead: 0.3, output: 15.0, estimated: true };
+    return withCacheWrite({ tierId: 'claude-sonnet', tierLabel: 'Claude Sonnet 估算', input: 3.0, cacheRead: 0.3, output: 15.0, estimated: true });
   }
   if (agentId === 'geminiCli') {
-    return { tierId: 'gemini-fallback', tierLabel: 'Gemini CLI 估算', input: 2.0, cacheRead: 0.2, output: 12.0, estimated: true };
+    return withCacheWrite({ tierId: 'gemini-fallback', tierLabel: 'Gemini CLI 估算', input: 2.0, cacheRead: 0.2, output: 12.0, estimated: true });
   }
   if (agentId === 'codex') {
-    return { tierId: 'gpt-6-sol', tierLabel: 'Codex / GPT 估算', input: 2.0, cacheRead: 0.1, output: 10.0, estimated: true };
+    return withCacheWrite({ tierId: 'gpt-6-sol', tierLabel: 'Codex / GPT 估算', input: 2.0, cacheRead: 0.1, output: 10.0, estimated: true });
   }
-  return {
+  return withCacheWrite({
     tierId: GENERIC_FALLBACK_RATE.id,
     tierLabel: GENERIC_FALLBACK_RATE.label,
     input: GENERIC_FALLBACK_RATE.input,
     cacheRead: GENERIC_FALLBACK_RATE.cacheRead,
     output: GENERIC_FALLBACK_RATE.output,
     estimated: true,
-  };
+  });
 }
 
 /**
  * 將單一事件或模型彙整的 Token 數換算成等價 API 美元成本與快取節省金額。
  * 保留 6 位小數精度供加總，避免數千筆微小呼叫各自四捨五入造成累計誤差。
+ * 支援選填第 6 參數 cacheWriteTokens（例如 Claude Code 的 cache_creation_input_tokens，依 1.25× 計價）。
  */
-export function calculateTokenCost(rawModel, inputTokens, cacheReadTokens, outputTokens, agentId = '') {
+export function calculateTokenCost(
+  rawModel,
+  inputTokens,
+  cacheReadTokens,
+  outputTokens,
+  agentId = '',
+  cacheWriteTokens = 0
+) {
   const rate = resolveModelPricing(rawModel, agentId);
   const inp = Math.max(0, Number(inputTokens) || 0);
+  const cw = Math.max(0, Number(cacheWriteTokens) || 0);
   const cac = Math.max(0, Number(cacheReadTokens) || 0);
   const out = Math.max(0, Number(outputTokens) || 0);
 
-  const inputCostUsd = (inp / 1_000_000) * rate.input;
+  const inputCostUsd = (inp / 1_000_000) * rate.input + (cw / 1_000_000) * rate.cacheWrite;
   const cacheCostUsd = (cac / 1_000_000) * rate.cacheRead;
   const outputCostUsd = (out / 1_000_000) * rate.output;
   const totalCostUsd = inputCostUsd + cacheCostUsd + outputCostUsd;
 
-  // 若沒有 Prompt Caching，所有快取讀取 Token 原本都要以全額 Input 單價計費
-  const withoutCacheCostUsd = ((inp + cac) / 1_000_000) * rate.input + outputCostUsd;
+  // 若沒有 Prompt Caching，所有快取寫入與讀取 Token 原本都要以全額 Input 單價計費
+  const withoutCacheCostUsd = ((inp + cw + cac) / 1_000_000) * rate.input + outputCostUsd;
   const cacheSavedUsd = Math.max(0, withoutCacheCostUsd - totalCostUsd);
 
   return {

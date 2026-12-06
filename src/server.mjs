@@ -200,7 +200,7 @@ async function startMcpServer() {
   const server = new Server(
     {
       name: 'model-usage',
-      version: '2.7.1',
+      version: '2.7.2',
     },
     {
       capabilities: {

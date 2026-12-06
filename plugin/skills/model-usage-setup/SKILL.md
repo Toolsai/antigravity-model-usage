@@ -10,7 +10,7 @@ description: >-
   or reports that the Model Usage icon is missing below Plugins in the sidebar.
 ---
 
-# VEKTOR Model Usage 安裝、官方 CLI 直連與側邊欄入口驗收技能（v2.7.1）
+# VEKTOR Model Usage 安裝、官方 CLI 直連與側邊欄入口驗收技能（v2.7.2）
 
 本 Skill 專為**全新電腦零失誤安裝**設計。請以「資深工程師陪新手一步步完成」的態度，**嚴格依照以下 4 個階段順序執行**。
 

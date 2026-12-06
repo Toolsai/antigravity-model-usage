@@ -3,11 +3,11 @@
 > 專為 **Antigravity 2.0** 與重度 AI 開發者打造的**多 Agent 額度監控儀表板 ＋ macOS 桌面懸浮小窗**。
 > 不用再每次翻進設定頁查額度，一眼掌握所有 AI 工具的剩餘容量、重置倒數與背景任務狀態！
 
-[![Version](https://img.shields.io/badge/version-v2.7.1-5ef2b6?style=flat-square&labelColor=0f0e14)](https://github.com/Toolsai/antigravity-model-usage/releases/latest)
+[![Version](https://img.shields.io/badge/version-v2.7.2-5ef2b6?style=flat-square&labelColor=0f0e14)](https://github.com/Toolsai/antigravity-model-usage/releases/latest)
 [![Platform](https://img.shields.io/badge/platform-macOS%20%7C%20Windows-60a5fa?style=flat-square&labelColor=0f0e14)](#三種超簡單安裝方式)
 [![Zero Dependency](https://img.shields.io/badge/install-Zero%20npm%20install-c084fc?style=flat-square&labelColor=0f0e14)](#三種超簡單安裝方式)
 
-👉 **[點此直接下載最新版 v2.7.1 安裝壓縮檔（GitHub Releases）](https://github.com/Toolsai/antigravity-model-usage/releases/latest)**
+👉 **[點此直接下載最新版 v2.7.2 安裝壓縮檔（GitHub Releases）](https://github.com/Toolsai/antigravity-model-usage/releases/latest)**
 
 ![VEKTOR AI Agent 用量監控中心總覽](docs/images/hero-preview.png)
 
@@ -51,11 +51,11 @@
 
 ### 方式一：交給你的 Antigravity 自動裝好（最推薦 ⭐）
 
-1. 到 **[Releases 最新版本](https://github.com/Toolsai/antigravity-model-usage/releases/latest)** 下載 **`antigravity-model-usage-v2.7.1.zip`**。
+1. 到 **[Releases 最新版本](https://github.com/Toolsai/antigravity-model-usage/releases/latest)** 下載 **`antigravity-model-usage-v2.7.2.zip`**。
 2. 直接把 ZIP 拖進 **Antigravity 2.0** 對話框，貼上以下指令即可：
 
 ```text
-請幫我完整安裝我上傳的 VEKTOR Model Usage（v2.7.1）監控套件：
+請幫我完整安裝我上傳的 VEKTOR Model Usage（v2.7.2）監控套件：
 1. 請先完整解壓縮 ZIP，並閱讀裡面的 `plugin/skills/model-usage-setup/SKILL.md`，嚴格按裡面全部 4 個階段執行。
 2. 請在沙盒外執行安裝腳本（Mac/Linux 執行 `install.sh`，Windows 執行 `Install-Windows.bat --silent`）。
 3. 請引導我安裝並登入官方 Antigravity CLI（`agy`），讓儀表板能直連官方真實剩餘額度。

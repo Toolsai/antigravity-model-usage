@@ -996,7 +996,8 @@ function renderDrawer(data) {
         <div class="v-drawer-title">API PRICING & FX // 等價 API 計價公式與多幣別匯率對照表</div>
         <div class="v-rate-formula">
           <strong>計價公式：</strong>等價成本 = (新輸入 ÷ 100萬 × Input) + (快取讀取 ÷ 100萬 × Cache) + (模型輸出/思考 ÷ 100萬 × Output)
-          <div class="v-agent-sub" style="margin-top:4px;">為什麼「快取省下金額」這麼可觀？因為命中系統快取（Prompt Caching）的輸入單價通常只有原價的 5%～25%，就像書本重點畫好螢光筆直接翻頁，不用每次重頭精讀！</div>
+          <div class="v-agent-sub" style="margin-top:4px;">為什麼「快取省下金額」這麼可觀？因為命中系統快取（Prompt Caching）的輸入單價通常只有原價的 5%～25%；Claude Code 快取寫入則依 Anthropic 官方標準按 1.25× 計算。</div>
+          <div class="v-agent-sub" style="margin-top:3px;">精準度說明：Antigravity / Codex / Claude Code / Gemini CLI 直接讀取原廠實測 Token；Grok CLI 因本機檔僅寫總上下文數，快取與輸出拆分為增量推算；未公開單價的審查模型會標示「估算」。</div>
         </div>
         <div class="v-fx-bar">
           <span class="v-agent-sub">切換顯示幣別（以 1 USD 參考匯率換算，三端同步儲存）：</span>
@@ -1079,7 +1080,7 @@ function renderDrawer(data) {
           ? `${grokDiag.path} · 掃描 ~/.grok/sessions（方案查詢：${grokDiag.error || '需在 grok 內執行 /usage'}）`
           : '未偵測到 Grok CLI';
     const reportLines = [
-      `VEKTOR Model Usage v${data.version || '2.7.1'} 診斷報告`,
+      `VEKTOR Model Usage v${data.version || '2.7.2'} 診斷報告`,
       `Antigravity CLI (agy): ${agy.state || 'not_installed'} (${agy.path || '未安裝'})`,
       `Grok CLI (grok): ${grokDiag.state || 'not_installed'} (${grokDiag.path || '未安裝'})`,
       `Node.js: ${d.nodeVersion || '--'} (${d.nodeExecPath || '--'})`,
@@ -2122,7 +2123,7 @@ if (isHttpMode) {
   await fetchLatest();
   setupAutoRefresh();
 } else {
-  mcpApp = new App({ name: 'Model Usage', version: '2.7.1' }, {});
+  mcpApp = new App({ name: 'Model Usage', version: '2.7.2' }, {});
   mcpApp.ontoolinput = ({ arguments: args }) => {
     if (args?.range) currentRange = args.range;
     if (args?.agent) currentAgent = args.agent;
