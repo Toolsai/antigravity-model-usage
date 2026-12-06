@@ -14,12 +14,16 @@ import readline from 'node:readline';
  *    本機 Codex + Antigravity 紀錄可達上百 MB；若每 8 秒全量重讀會吃滿 CPU 導致介面卡死。
  *    加上逐檔快取後，沒變動的舊對話直接 0ms 命中記憶體，只重讀剛更新的 1～2 個檔案，速度提升數百倍！
  */
-const MAX_SINGLE_FILE_BYTES = 80 * 1024 * 1024;
+// 其他 Agent 單檔上限提高至 512MB（Codex 則無上限並搭配二分搜尋＋增量續讀，確保任何大型長對話都不會漏算）
+const MAX_SINGLE_FILE_BYTES = 512 * 1024 * 1024;
+const CODEX_BINARY_SEARCH_THRESHOLD_BYTES = 32 * 1024 * 1024;
+const CODEX_MAX_LINE_BYTES = 512 * 1024;
 const TITLE_MAX_LENGTH = 52;
 const HOME = os.homedir();
 const DISK_CACHE_PATH = path.join(HOME, '.gemini', 'config', 'model-usage-scan-cache.json');
-const DISK_CACHE_VERSION = 2;
+const DISK_CACHE_VERSION = 3;
 const MAX_DISK_CACHE_ENTRIES = 600;
+const MAX_DISK_CACHE_EVENTS = 45_000;
 
 // 逐檔解析快取：Map<filePath, { mtimeMs, size, parsed }>
 // 為什麼除了記憶體快取外還要落地存成輕量磁碟快取？
@@ -55,9 +59,14 @@ function flushDiskCacheNow() {
   try {
     const entries = {};
     const all = Array.from(FILE_PARSE_CACHE.entries());
-    // 只保留最新寫入的 MAX_DISK_CACHE_ENTRIES 筆，避免快取檔隨時間無限膨脹
+    // 只保留最新寫入的 MAX_DISK_CACHE_ENTRIES 筆且總事件數受控，避免磁碟快取膨脹影響冷啟動
     const slice = all.length > MAX_DISK_CACHE_ENTRIES ? all.slice(-MAX_DISK_CACHE_ENTRIES) : all;
-    for (const [k, v] of slice) {
+    let totalEvents = 0;
+    for (let i = slice.length - 1; i >= 0; i--) {
+      const [k, v] = slice[i];
+      const evLen = Array.isArray(v?.parsed?.events) ? v.parsed.events.length : 0;
+      if (totalEvents + evLen > MAX_DISK_CACHE_EVENTS) continue;
+      totalEvents += evLen;
       entries[k] = v;
     }
     fs.mkdirSync(path.dirname(DISK_CACHE_PATH), { recursive: true });
@@ -88,6 +97,11 @@ export function flushScanCache() {
     diskCacheSaveTimer = null;
   }
   flushDiskCacheNow();
+}
+
+function getRawCacheEntry(filePath) {
+  ensureDiskCacheLoaded();
+  return FILE_PARSE_CACHE.get(filePath) || null;
 }
 
 function getCachedFile(filePath, mtimeMs, size) {
@@ -127,7 +141,13 @@ function extractAntigravityTitle(rawContent) {
   return truncateTitle(match ? match[1] : rawContent);
 }
 
-function findRecentFiles(rootDir, ext, cutoffMs, maxDepth = 6) {
+function findRecentFiles(
+  rootDir,
+  ext,
+  cutoffMs,
+  maxDepth = 6,
+  maxBytes = MAX_SINGLE_FILE_BYTES
+) {
   const found = [];
   if (!rootDir || !fs.existsSync(rootDir)) return found;
 
@@ -146,7 +166,7 @@ function findRecentFiles(rootDir, ext, cutoffMs, maxDepth = 6) {
       } else if (ent.name.endsWith(ext)) {
         try {
           const st = fs.statSync(full);
-          if (st.size === 0 || st.size > MAX_SINGLE_FILE_BYTES) continue;
+          if (st.size === 0 || st.size > maxBytes) continue;
           if (cutoffMs !== null && st.mtimeMs < cutoffMs) continue;
           found.push({ path: full, mtimeMs: st.mtimeMs, size: st.size });
         } catch {
@@ -379,12 +399,206 @@ export async function scanAntigravity(scanCutoffMs) {
 }
 
 /**
- * 2. 掃描 OpenAI Codex 本機工作階段（啟用逐檔快取 + 提取官方真實 rate_limits）
+ * 2. 掃描 OpenAI Codex 本機工作階段（零漏計超大檔案版：支援 GB 級紀錄二分定位 + 增量續讀 + 零拷貝跳過超大截圖行）
+ *
+ * 為什麼必須這樣設計？
+ * 長期開啟的 Codex 對話檔（含 Base64 截圖與大型工具輸出）很容易長到 100MB～6GB！
+ * 過去直接設定 80MB 上限會把使用者最活躍的主力對話整個漏算（導致等價 API 成本少算 90% 以上）。
+ * 現在改用三段式高效讀取：
+ *   1. 若檔案只是尾部新增資料且快取已涵蓋查詢時間：直接從上次讀取的位元組位置（scannedUpToByte）增量續讀新增尾端（~1ms）。
+ *   2. 若首次掃描超過 32MB 的大檔且有時間範圍（5H/24H/7D/30D）：對時間戳記做 O(log N) 二分搜尋，直接跳到目標時間點附近，並往前找最近的 turn_context 還原正確模型名稱。
+ *   3. 串流讀取時直接以原始 Buffer 找換行字節 0x0a，超過 512KB 的超大截圖行連 UTF-8 解碼都跳過，徹底不佔記憶體也不卡頓！
  */
-async function parseCodexFile(file) {
-  const cached = getCachedFile(file.path, file.mtimeMs, file.size);
-  if (cached) return cached;
+const CODEX_TS_RE = /"timestamp":"(\d{4}-\d{2}-\d{2}T[^"]+)"/;
 
+function probeCodexTimestampAfter(fd, fileSize, startPos) {
+  const probeBuf = Buffer.allocUnsafe(65536);
+  // 若剛好落在數 MB 的 Base64 截圖行中間，依序往前跨步尋找下一條帶 timestamp 的 JSON 事件
+  const steps = [0, 262_144, 1_048_576, 4_194_304, 12_582_912, 28_311_552, 64_000_000];
+  for (const delta of steps) {
+    const pos = startPos + delta;
+    if (pos >= fileSize) return { ts: Infinity, pos: fileSize };
+    const len = Math.min(probeBuf.length, fileSize - pos);
+    const n = fs.readSync(fd, probeBuf, 0, len, pos);
+    if (n <= 0) break;
+    const str = probeBuf.toString('utf8', 0, n);
+    const m = str.match(CODEX_TS_RE);
+    if (m) {
+      const ts = Date.parse(m[1]);
+      if (Number.isFinite(ts)) {
+        return { ts, pos: pos + (m.index || 0) };
+      }
+    }
+  }
+  return { ts: Infinity, pos: fileSize };
+}
+
+function findCodexOffsetByTimestamp(fd, fileSize, cutoffMs) {
+  let lo = 0;
+  let hi = fileSize;
+  for (let i = 0; i < 24 && hi - lo > 131_072; i++) {
+    const mid = Math.floor((lo + hi) / 2);
+    const probe = probeCodexTimestampAfter(fd, fileSize, mid);
+    if (probe.ts < cutoffMs) {
+      lo = Math.max(mid + 1, probe.pos);
+    } else {
+      hi = mid;
+    }
+  }
+  // 往前多退 2MB 安全緩衝，避免邊界附近少讀緊鄰的 turn_context 或邊界事件
+  return Math.max(0, lo - 2 * 1024 * 1024);
+}
+
+function readCodexHeadMeta(fd, fileSize) {
+  let title = '';
+  let model = '';
+  const readLen = Math.min(262_144, fileSize);
+  if (readLen <= 0) return { title, model };
+  const buf = Buffer.allocUnsafe(readLen);
+  const n = fs.readSync(fd, buf, 0, readLen, 0);
+  const lines = buf.toString('utf8', 0, n).split('\n');
+  for (const line of lines) {
+    if (!line || line.length > CODEX_MAX_LINE_BYTES) continue;
+    const isMeta = line.includes('"turn_context"') || line.includes('"session_meta"');
+    const isTitle = !title && line.includes('"user_message"');
+    if (!isMeta && !isTitle) continue;
+    try {
+      const entry = JSON.parse(line);
+      if (isMeta && !model) {
+        const m = entry.payload?.model || entry.model;
+        if (typeof m === 'string' && m.trim()) model = m.trim();
+      }
+      if (isTitle && entry.payload?.type === 'user_message') {
+        const msg = entry.payload?.message;
+        if (typeof msg === 'string' && msg.trim()) title = truncateTitle(msg);
+      }
+      if (title && model) break;
+    } catch {}
+  }
+  return { title, model };
+}
+
+/**
+ * 當二分搜尋直接跳到檔案中後段時，往前回溯尋找最近一筆 turn_context / session_meta，
+ * 確保跳轉後的第一批 token_count 就能正確標記為 gpt-6.2-astra / gpt-6.2-sol，而不是退化成 'codex'。
+ */
+function findLastCodexModelBefore(fd, startOffset) {
+  if (startOffset <= 0) return '';
+  const windowSize = 512 * 1024;
+  const maxLookback = 64 * 1024 * 1024;
+  const minPos = Math.max(0, startOffset - maxLookback);
+  const buf = Buffer.allocUnsafe(windowSize);
+  let cursor = startOffset;
+
+  while (cursor > minPos) {
+    const readStart = Math.max(minPos, cursor - windowSize);
+    const toRead = cursor - readStart;
+    const n = fs.readSync(fd, buf, 0, toRead, readStart);
+    if (n <= 0) break;
+    const text = buf.toString('utf8', 0, n);
+    if (text.includes('"turn_context"') || text.includes('"session_meta"')) {
+      const lines = text.split('\n');
+      for (let i = lines.length - 1; i >= 0; i--) {
+        const l = lines[i];
+        if (!l || l.length > CODEX_MAX_LINE_BYTES) continue;
+        if (!l.includes('"turn_context"') && !l.includes('"session_meta"')) continue;
+        try {
+          const entry = JSON.parse(l);
+          const m = entry.payload?.model || entry.model;
+          if (typeof m === 'string' && m.trim()) return m.trim();
+        } catch {}
+      }
+    }
+    cursor = readStart;
+  }
+  return '';
+}
+
+/**
+ * 零拷貝原始 Buffer 逐行串流讀取器：
+ * 對超過 CODEX_MAX_LINE_BYTES（512KB）的超大截圖／日誌行直接丟棄位元組，連 UTF-8 解碼都不做，
+ * 讓 1GB～6GB 級檔案也能以極低記憶體高速掃描完畢。
+ */
+function streamCodexLines(filePath, startOffset, skipFirstPartial, onLine) {
+  return new Promise((resolve, reject) => {
+    const stream = fs.createReadStream(filePath, {
+      start: startOffset,
+      highWaterMark: 1024 * 1024,
+    });
+    let chunks = [];
+    let pendingLen = 0;
+    let droppingLine = Boolean(skipFirstPartial);
+
+    stream.on('data', (buf) => {
+      let pos = 0;
+      while (pos < buf.length) {
+        const nl = buf.indexOf(0x0a, pos);
+        if (nl === -1) {
+          if (!droppingLine) {
+            const segLen = buf.length - pos;
+            if (pendingLen + segLen > CODEX_MAX_LINE_BYTES) {
+              chunks = [];
+              pendingLen = 0;
+              droppingLine = true;
+            } else {
+              chunks.push(pos === 0 ? buf : buf.subarray(pos));
+              pendingLen += segLen;
+            }
+          }
+          break;
+        }
+        if (droppingLine) {
+          droppingLine = false;
+        } else {
+          const segLen = nl - pos;
+          if (pendingLen + segLen <= CODEX_MAX_LINE_BYTES) {
+            let lineStr = '';
+            if (chunks.length === 0) {
+              lineStr = buf.toString('utf8', pos, nl);
+            } else {
+              if (segLen > 0) chunks.push(buf.subarray(pos, nl));
+              lineStr = Buffer.concat(chunks, pendingLen + segLen).toString('utf8');
+            }
+            if (lineStr) onLine(lineStr);
+          }
+          chunks = [];
+          pendingLen = 0;
+        }
+        pos = nl + 1;
+      }
+    });
+
+    stream.on('end', () => {
+      if (!droppingLine && pendingLen > 0 && pendingLen <= CODEX_MAX_LINE_BYTES) {
+        const lineStr =
+          chunks.length === 1
+            ? chunks[0].toString('utf8')
+            : Buffer.concat(chunks, pendingLen).toString('utf8');
+        if (lineStr) onLine(lineStr);
+      }
+      resolve();
+    });
+
+    stream.on('error', reject);
+  });
+}
+
+async function parseCodexFile(file, neededCutoffMs = null) {
+  const hit = getRawCacheEntry(file.path);
+  const cachedParsed = hit?.parsed || null;
+  const cacheCoversRange =
+    cachedParsed &&
+    (cachedParsed.coveredFromMs === 0 ||
+      (neededCutoffMs !== null &&
+        Number.isFinite(cachedParsed.coveredFromMs) &&
+        cachedParsed.coveredFromMs <= neededCutoffMs));
+
+  // 路徑 1：檔案完全未變動且快取涵蓋本次查詢時間 -> 0ms 直接命中
+  if (cacheCoversRange && hit.mtimeMs === file.mtimeMs && hit.size === file.size) {
+    return cachedParsed;
+  }
+
+  const convId = path.basename(file.path, '.jsonl');
   let currentModel = 'codex';
   let title = '';
   let prevTotalTokens = -1;
@@ -393,19 +607,65 @@ async function parseCodexFile(file) {
   let lastCompletedAt = 0;
   let latestRateLimit = null;
   let latestRateLimitTs = 0;
-  const convEvents = [];
-  const convId = path.basename(file.path, '.jsonl');
+  let convEvents = [];
+  let startOffset = 0;
+  let coveredFromMs = 0;
+  let skipFirstPartial = false;
 
-  const rl = readline.createInterface({
-    input: fs.createReadStream(file.path, { encoding: 'utf8' }),
-    crlfDelay: Infinity,
-  });
+  // 路徑 2：檔案僅尾部追加新紀錄且快取已涵蓋查詢時間 -> 從 scannedUpToByte 增量續讀（~1ms）
+  if (
+    cacheCoversRange &&
+    Number.isFinite(cachedParsed.scannedUpToByte) &&
+    cachedParsed.scannedUpToByte > 0 &&
+    file.size > cachedParsed.scannedUpToByte
+  ) {
+    currentModel = cachedParsed.lastModel || 'codex';
+    title = cachedParsed.title || '';
+    prevTotalTokens = Number.isFinite(cachedParsed.prevTotalTokens)
+      ? cachedParsed.prevTotalTokens
+      : -1;
+    lastEventType = cachedParsed.lastEventType || '';
+    lastEventTs = cachedParsed.lastEventTs || 0;
+    lastCompletedAt = cachedParsed.lastCompletedAt || 0;
+    latestRateLimit = cachedParsed.latestRateLimit || null;
+    latestRateLimitTs = cachedParsed.latestRateLimitTs || 0;
+    convEvents = [...(cachedParsed.events || [])];
+    startOffset = cachedParsed.scannedUpToByte;
+    coveredFromMs = cachedParsed.coveredFromMs;
+    skipFirstPartial = false;
+  } else if (
+    // 路徑 3A：超大檔案（>32MB）且有查詢時間下限 -> 用 O(log N) 二分搜尋跳轉到目標時間點，不白掃數 GB 舊歷史
+    file.size > CODEX_BINARY_SEARCH_THRESHOLD_BYTES &&
+    neededCutoffMs !== null
+  ) {
+    let fd = null;
+    try {
+      fd = fs.openSync(file.path, 'r');
+      const headMeta = readCodexHeadMeta(fd, file.size);
+      if (headMeta.title) title = headMeta.title;
+      if (headMeta.model) currentModel = headMeta.model;
+      startOffset = findCodexOffsetByTimestamp(fd, file.size, neededCutoffMs);
+      if (startOffset > 0) {
+        const backModel = findLastCodexModelBefore(fd, startOffset);
+        if (backModel) currentModel = backModel;
+        skipFirstPartial = true;
+        coveredFromMs = neededCutoffMs;
+      } else {
+        coveredFromMs = 0;
+      }
+    } catch {
+      startOffset = 0;
+      coveredFromMs = 0;
+    } finally {
+      if (fd !== null) {
+        try {
+          fs.closeSync(fd);
+        } catch {}
+      }
+    }
+  }
 
-  for await (const line of rl) {
-    // 超過 500KB 的單行多為內嵌截圖 Base64 或超大工具輸出，非 token_count / metadata 事件，直接跳過以省下大量掃描時間
-    if (!line || line.length > 512_000) continue;
-
-    // 快速字串過濾，跳過龐大的工具輸出與程式碼內容行，大幅節省 JSON.parse 時間
+  const processLine = (line) => {
     const maybeModel = line.includes('"turn_context"') || line.includes('"session_meta"');
     const maybeToken = line.includes('"token_count"');
     const maybeTitle = !title && line.includes('"user_message"');
@@ -413,13 +673,13 @@ async function parseCodexFile(file) {
       line.includes('"task_complete"') ||
       line.includes('"turn_aborted"') ||
       line.includes('"task_started"');
-    if (!maybeModel && !maybeToken && !maybeTitle && !maybeLifecycle) continue;
+    if (!maybeModel && !maybeToken && !maybeTitle && !maybeLifecycle) return;
 
     let entry;
     try {
       entry = JSON.parse(line);
     } catch {
-      continue;
+      return;
     }
 
     const evTs = entry.timestamp ? Date.parse(entry.timestamp) : NaN;
@@ -441,7 +701,7 @@ async function parseCodexFile(file) {
       if (typeof msg === 'string' && msg.trim()) title = truncateTitle(msg);
     }
 
-    if (!maybeToken || entry.payload?.type !== 'token_count' || Number.isNaN(evTs)) continue;
+    if (!maybeToken || entry.payload?.type !== 'token_count' || Number.isNaN(evTs)) return;
 
     if (entry.payload?.rate_limits && evTs >= latestRateLimitTs) {
       const rlObj = entry.payload.rate_limits;
@@ -457,20 +717,23 @@ async function parseCodexFile(file) {
       }
     }
 
+    // 跳轉模式下僅保留涵蓋時間之後的事件，避免 2MB 緩衝帶引入過早且未覆蓋完整的片段
+    if (coveredFromMs > 0 && evTs < coveredFromMs) return;
+
     const info = entry.payload?.info;
     const lastUsage = info?.last_token_usage;
     const totalUsage = info?.total_token_usage;
-    if (!lastUsage) continue;
+    if (!lastUsage) return;
 
     const runningTotal = Number(totalUsage?.total_tokens);
-    if (Number.isFinite(runningTotal) && runningTotal === prevTotalTokens) continue;
+    if (Number.isFinite(runningTotal) && runningTotal === prevTotalTokens) return;
     if (Number.isFinite(runningTotal)) prevTotalTokens = runningTotal;
 
     const rawInput = Number(lastUsage.input_tokens) || 0;
     const cachedInput = Number(lastUsage.cached_input_tokens) || 0;
     const nonCachedInput = Math.max(0, rawInput - cachedInput);
     const outputTokens = Number(lastUsage.output_tokens) || 0;
-    if (nonCachedInput === 0 && cachedInput === 0 && outputTokens === 0) continue;
+    if (nonCachedInput === 0 && cachedInput === 0 && outputTokens === 0) return;
 
     convEvents.push({
       agent: 'codex',
@@ -481,7 +744,9 @@ async function parseCodexFile(file) {
       cacheReadTokens: cachedInput,
       outputTokens,
     });
-  }
+  };
+
+  await streamCodexLines(file.path, startOffset, skipFirstPartial, processLine);
 
   const parsed = {
     convId: `cx:${convId}`,
@@ -492,6 +757,10 @@ async function parseCodexFile(file) {
     lastCompletedAt,
     latestRateLimit,
     latestRateLimitTs,
+    lastModel: currentModel,
+    prevTotalTokens,
+    scannedUpToByte: file.size,
+    coveredFromMs,
   };
   setCachedFile(file.path, file.mtimeMs, file.size, parsed);
   return parsed;
@@ -511,11 +780,11 @@ export async function scanCodex(scanCutoffMs) {
   }
 
   const now = Date.now();
-  // 只掃描查詢區間（預設 7 天）內的檔案以極大加速首次啟動；只有在找不到官方 rate_limits 時才往回補查最新 1 份檔案
-  const files = findRecentFiles(sessionsDir, '.jsonl', scanCutoffMs, 6);
+  // Codex 檔案不設 80MB 上限（傳入 Infinity），透過二分定位＋增量續讀完整納入 100MB～6GB 級長對話，絕不漏算費用！
+  const files = findRecentFiles(sessionsDir, '.jsonl', scanCutoffMs, 6, Infinity);
 
   for (const file of files) {
-    const parsed = await parseCodexFile(file);
+    const parsed = await parseCodexFile(file, scanCutoffMs);
     if (parsed.latestRateLimit && parsed.latestRateLimitTs >= latestRateLimitTs) {
       latestRateLimitTs = parsed.latestRateLimitTs;
       latestRateLimit = parsed.latestRateLimit;
@@ -545,11 +814,12 @@ export async function scanCodex(scanCutoffMs) {
     }
   }
 
-  // 若最近 7 天都沒用到 Codex，仍補讀最近 1 份歷史檔拿官方 rate_limits
+  // 若查詢區間內尚無官方 rate_limits，往回補讀最近 1 份歷史檔取得官方限額
   if (!latestRateLimit && scanCutoffMs !== null) {
-    const olderFiles = findRecentFiles(sessionsDir, '.jsonl', now - 30 * 24 * 60 * 60 * 1000, 6);
+    const olderCutoff = now - 30 * 24 * 60 * 60 * 1000;
+    const olderFiles = findRecentFiles(sessionsDir, '.jsonl', olderCutoff, 6, Infinity);
     for (const f of olderFiles.slice(0, 3)) {
-      const parsed = await parseCodexFile(f);
+      const parsed = await parseCodexFile(f, olderCutoff);
       if (parsed.latestRateLimit) {
         latestRateLimit = parsed.latestRateLimit;
         break;

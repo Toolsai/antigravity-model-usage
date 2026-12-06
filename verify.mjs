@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * VEKTOR // AI Agent 用量監控中心（v2.7.0）自動化 8 點安裝驗收腳本
+ * VEKTOR // AI Agent 用量監控中心（v2.7.1）自動化 8 點安裝驗收腳本
  * ------------------------------------------------------------------
  * 為什麼需要這個腳本？
  * 過去 AI 幫朋友安裝完常常漏掉某個環節（例如沒清 quarantine、沒綁定 node 絕對路徑、
@@ -610,10 +610,10 @@ const hasAction = results.some((r) => r.status === 'ACTION_NEEDED');
 const overall = hasFail ? 'FAIL' : hasAction ? 'ACTION_NEEDED' : 'PASS';
 
 if (jsonMode) {
-  console.log(JSON.stringify({ version: '2.7.0', overall, pluginDir, results }, null, 2));
+  console.log(JSON.stringify({ version: '2.7.1', overall, pluginDir, results }, null, 2));
 } else {
   console.log('========================================================');
-  console.log('  🩺 VEKTOR Model Usage v2.7.0 嚴格 8 點驗收報告');
+  console.log('  🩺 VEKTOR Model Usage v2.7.1 嚴格 8 點驗收報告');
   console.log('========================================================');
   for (const r of results) {
     const icon =

@@ -1079,7 +1079,7 @@ function renderDrawer(data) {
           ? `${grokDiag.path} · 掃描 ~/.grok/sessions（方案查詢：${grokDiag.error || '需在 grok 內執行 /usage'}）`
           : '未偵測到 Grok CLI';
     const reportLines = [
-      `VEKTOR Model Usage v${data.version || '2.7.0'} 診斷報告`,
+      `VEKTOR Model Usage v${data.version || '2.7.1'} 診斷報告`,
       `Antigravity CLI (agy): ${agy.state || 'not_installed'} (${agy.path || '未安裝'})`,
       `Grok CLI (grok): ${grokDiag.state || 'not_installed'} (${grokDiag.path || '未安裝'})`,
       `Node.js: ${d.nodeVersion || '--'} (${d.nodeExecPath || '--'})`,
@@ -2122,7 +2122,7 @@ if (isHttpMode) {
   await fetchLatest();
   setupAutoRefresh();
 } else {
-  mcpApp = new App({ name: 'Model Usage', version: '2.7.0' }, {});
+  mcpApp = new App({ name: 'Model Usage', version: '2.7.1' }, {});
   mcpApp.ontoolinput = ({ arguments: args }) => {
     if (args?.range) currentRange = args.range;
     if (args?.agent) currentAgent = args.agent;

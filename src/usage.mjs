@@ -959,7 +959,7 @@ export async function collectUsageStats(
   }
 
   return {
-    version: '2.7.0',
+    version: '2.7.1',
     range: validRange,
     agentFilter: validFilter,
     generatedAt: new Date(now).toISOString(),
